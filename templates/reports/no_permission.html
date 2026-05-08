@@ -1,0 +1,27 @@
+{% extends "reports/base.html" %}
+
+{% block title %}Không có quyền truy cập{% endblock %}
+
+{% block content %}
+<div class="card" style="max-width: 600px; margin: 80px auto;">
+  <div style="text-align: center; font-size: 64px; margin: 20px 0;">⚠️</div>
+  <h1 style="color: #f0ad4e; text-align: center;">Không có quyền truy cập</h1>
+  
+  <div class="alert alert-info" style="margin-top: 20px;">
+    <strong>User:</strong> {{ username }}<br>
+    {% if report %}
+      <strong>Report:</strong> {{ report.code }} - {{ report.name }}<br>
+    {% endif %}
+    <strong>Lý do:</strong> {{ reason }}
+  </div>
+  
+  <p>Vui lòng liên hệ Admin để được cấp quyền:</p>
+  <ul>
+    <li>Email: <a href="mailto:psnv.isg@vn.panasonic.com">psnv.isg@vn.panasonic.com</a></li>
+  </ul>
+  
+  <p style="text-align: center; margin-top: 20px;">
+    <a href="/" class="btn btn-secondary">← Quay lại Dashboard</a>
+  </p>
+</div>
+{% endblock %}

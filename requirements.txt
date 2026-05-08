@@ -1,0 +1,13 @@
+Django>=4.2,<5.0
+psycopg2-binary>=2.9
+openpyxl>=3.1
+python-dateutil>=2.8
+
+# SAP RFC connection
+# Note: pyrfc yeu cau SAP NetWeaver RFC SDK cai rieng
+# Xem huong dan: https://github.com/SAP/PyRFC
+pyrfc>=3.3
+
+# Optional: PDF export (cần cài wkhtmltopdf executable riêng)
+# Download: https://wkhtmltopdf.org/downloads.html
+pdfkit>=1.0

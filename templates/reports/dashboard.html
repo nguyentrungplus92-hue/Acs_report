@@ -1,0 +1,61 @@
+{% extends "reports/base.html" %}
+
+{% block title %}Dashboard - ACS Reports{% endblock %}
+
+{% block content %}
+<div class="card">
+  <h2>Danh sách báo cáo</h2>
+  <p>Chào <strong>{{ user_perm.display_name|default:username }}</strong>, 
+     bạn có quyền truy cập {{ reports_with_perm|length }} báo cáo:</p>
+  
+  {% if reports_with_perm %}
+    <table>
+      <thead>
+        <tr>
+          <th>Tcode</th>
+          <th>Tên báo cáo</th>
+          <th>Mô tả</th>
+          <th>Quyền</th>
+          <th>Hành động</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in reports_with_perm %}
+          <tr>
+            <td>
+              <strong>{{ item.report.code }}</strong>
+              {% if user_perm.is_admin and item.report.program_id %}
+                <br><small style="color: #888; font-weight: normal;">
+                  Program: {{ item.report.program_id }}
+                </small>
+              {% endif %}
+            </td>
+            <td>{{ item.report.name }}</td>
+            <td>{{ item.report.description|truncatewords:15 }}</td>
+            <td>
+              {% if item.perm.can_view %}<span title="Xem">👁️</span>{% endif %}
+              {% if item.perm.can_export_pdf %}<span title="Export PDF">📄</span>{% endif %}
+              {% if item.perm.can_export_excel %}<span title="Export Excel">📊</span>{% endif %}
+            </td>
+            <td>
+              <a href="{% url item.report.view_name %}" class="btn">Mở</a>
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <div class="alert alert-info">
+      Bạn chưa được cấp quyền truy cập báo cáo nào. 
+      Vui lòng liên hệ Admin.
+    </div>
+  {% endif %}
+</div>
+
+{% if user_perm.is_admin %}
+<div class="card">
+  <h3>🔧 Quản trị</h3>
+  <p>Bạn có quyền Admin, có thể truy cập <a href="/admin/" class="btn">Django Admin</a> để quản lý phân quyền.</p>
+</div>
+{% endif %}
+{% endblock %}

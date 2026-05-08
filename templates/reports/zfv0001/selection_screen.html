@@ -1,0 +1,115 @@
+{% extends "reports/base.html" %}
+
+{% block title %}Balance Sheet - Selection Screen{% endblock %}
+
+{% block extra_head %}
+<style>
+  .form-row { margin-bottom: 15px; }
+  .form-row label { display: inline-block; width: 200px; font-weight: 600; }
+  .form-row input[type="text"], .form-row input[type="number"] {
+    padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
+    width: 300px;
+  }
+  fieldset { 
+    border: 1px solid #dee2e6; border-radius: 4px;
+    padding: 15px; margin-bottom: 20px;
+  }
+  legend { font-weight: 600; padding: 0 10px; }
+  .output-format label { margin-right: 20px; font-weight: normal; width: auto; }
+  small { color: #6c757d; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h2>📊 Balance Sheet (ZRFV0001)</h2>
+    <a href="/" class="btn btn-secondary">← Dashboard</a>
+  </div>
+  <p>{{ report.description }}</p>
+  
+  {% if error_message %}
+    <div class="alert alert-danger">❌ {{ error_message }}</div>
+  {% endif %}
+  
+  {% if allowed_companies %}
+    <div class="alert alert-info">
+      <strong>Company Codes bạn được truy cập:</strong> 
+      {% for code in allowed_companies %}
+        <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">
+          {{ code }}
+        </span>
+      {% endfor %}
+    </div>
+  {% endif %}
+  
+  <form method="post" action="">
+    {% csrf_token %}
+    
+    <fieldset>
+      <legend>Thông tin cơ bản</legend>
+      
+      <div class="form-row">
+        <label for="{{ form.bukrs.id_for_label }}">Company Code:</label>
+        {{ form.bukrs }}
+        {{ form.bukrs.errors }}
+      </div>
+      
+      <div class="form-row">
+        <label for="{{ form.year.id_for_label }}">Year / Month:</label>
+        {{ form.year }} / {{ form.month }}
+        {{ form.year.errors }}{{ form.month.errors }}
+      </div>
+      
+      <div class="form-row">
+        <label for="{{ form.business_areas.id_for_label }}">Business Areas:</label>
+        {{ form.business_areas }}
+        <br><small>{{ form.business_areas.help_text }}</small>
+      </div>
+      
+      <div class="form-row">
+        <label for="{{ form.versn.id_for_label }}">FS Version:</label>
+        {{ form.versn }}
+        {{ form.versn.errors }}
+      </div>
+      
+      <div class="form-row">
+        <label>&nbsp;</label>
+        {{ form.print_date_stamp }}
+        <label for="{{ form.print_date_stamp.id_for_label }}" style="width:auto;">Print date stamp</label>
+      </div>
+    </fieldset>
+    
+    <fieldset>
+      <legend>Nâng cao (Ledger / Version)</legend>
+      <div class="form-row">
+        <label>Ledger:</label> {{ form.rldnr }}
+      </div>
+      <div class="form-row">
+        <label>Record Type:</label> {{ form.rrcty }}
+      </div>
+      <div class="form-row">
+        <label>Version:</label> {{ form.rvers }}
+      </div>
+      <div class="form-row">
+        <label>Period max:</label> {{ form.rpmax }}
+      </div>
+    </fieldset>
+    
+    <fieldset class="output-format">
+      <legend>Output Format</legend>
+      {% if effective_perm.can_view %}
+        <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML (xem trực tiếp)</label>
+      {% endif %}
+      {% if effective_perm.can_export_pdf %}
+        <label><input type="radio" name="output_format" value="pdf"> 📄 PDF (download)</label>
+      {% endif %}
+      {% if effective_perm.can_export_excel %}
+        <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
+      {% endif %}
+    </fieldset>
+    
+    <button type="submit" class="btn">▶ Chạy báo cáo</button>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,199 @@
+{% load humanize %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Balance Sheet - {{ data.company_name }}</title>
+<style>
+  @page { 
+    size: A4 landscape; 
+    margin: 1cm;
+  }
+  body { 
+    font-family: 'Helvetica', sans-serif; 
+    font-size: 9pt;
+  }
+  
+  .sap-header-bar {
+    background-color: #b8cce4;
+    padding: 6px 10px;
+    font-weight: bold;
+    font-size: 11pt;
+    color: #1f3864;
+    font-style: italic;
+    margin-bottom: 8px;
+  }
+  
+  .period-row {
+    text-align: center;
+    font-size: 10pt;
+    font-style: italic;
+    margin-bottom: 6px;
+  }
+  
+  .company-info {
+    font-size: 10pt;
+    margin-bottom: 8px;
+  }
+  
+  /* Signature row - 3 ô bên phải */
+  table.sig-row {
+    width: 100%;
+    border-collapse: collapse;
+    margin-bottom: 0;
+  }
+  table.sig-row td {
+    padding: 0;
+    border: none;
+  }
+  table.sig-row td.sig-spacer {
+    width: 60%;
+  }
+  table.sig-row td.sig-box {
+    width: 13.33%;
+    height: 50px;
+    border: 1px solid #000000;
+    background-color: #ffffff;
+  }
+  
+  /* Panel title (Assets / Liabilities + Equity) */
+  .panel-title {
+    text-align: center;
+    font-weight: bold;
+    font-size: 11pt;
+    margin: 12px 0 4px 0;
+    color: #1f3864;
+  }
+  
+  /* Balance sheet table */
+  table.bs { 
+    width: 100%; 
+    border-collapse: collapse; 
+    font-size: 9pt;
+  }
+  table.bs th, table.bs td { 
+    border: 1px solid #a0a0a0; 
+    padding: 3px 5px;
+    vertical-align: top;
+  }
+  table.bs thead tr {
+    background-color: #dbe5f1;
+    color: #1f3864;
+  }
+  table.bs th { 
+    text-align: center;
+    font-weight: bold;
+  }
+  
+  /* Column widths via colgroup */
+  .col-code { width: 8%; }
+  .col-item { width: 50%; }
+  .col-beg { width: 21%; }
+  .col-clo { width: 21%; }
+  
+  td.amt { text-align: right; }
+  
+  /* Indent theo tlevel */
+  .indent-3 { padding-left: 0.5em; }
+  .indent-4 { padding-left: 1.5em; }
+  .indent-5 { padding-left: 2.5em; }
+  .indent-6 { padding-left: 3.5em; }
+  
+  .total-row td { 
+    background-color: #fff2cc; 
+    font-weight: bold;
+  }
+  
+  /* Page break: mỗi panel 1 trang */
+  .panel {
+    page-break-after: always;
+  }
+  .panel.last {
+    page-break-after: auto;
+  }
+</style>
+</head>
+<body>
+
+{% for page in data.pages %}
+<div class="panel{% if forloop.last %} last{% endif %}">
+  
+  {% if forloop.first %}
+  <div class="sap-header-bar">Company B/S</div>
+  <div class="period-row">{{ data.period_label }}</div>
+  <div class="company-info">{{ data.company_code }} {{ data.company_name }}</div>
+  
+  <!-- Signature boxes -->
+  <table class="sig-row">
+    <tr>
+      <td class="sig-spacer">&nbsp;</td>
+      <td class="sig-box">&nbsp;</td>
+      <td class="sig-box" style="border-left: none;">&nbsp;</td>
+      <td class="sig-box" style="border-left: none;">&nbsp;</td>
+    </tr>
+  </table>
+  {% endif %}
+  
+  <div class="panel-title">{{ page.title }}</div>
+  
+  <!-- Bảng B/S 4 cột - dùng inline style trên TH (xhtml2pdf compatibility) -->
+  <table class="bs">
+    <thead>
+      <tr>
+        <th style="width: 8%;">Code</th>
+        <th style="width: 50%;">Item</th>
+        <th style="width: 21%;">Beginning balance</th>
+        <th style="width: 21%;">Closing balance</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in page.rows %}
+        {% if row.left %}
+        <tr>
+          <td>{{ row.left.group|slice:":3" }}</td>
+          <td class="indent-{{ row.left.tlevel }}">
+            {% if row.left.text %}{{ row.left.text }}{% else %}{{ row.left.group }}{% endif %}
+          </td>
+          <td class="amt">
+            {% if row.left.beginning_balance %}{{ row.left.beginning_balance|floatformat:2|intcomma }}{% endif %}
+          </td>
+          <td class="amt">
+            {% if row.left.closing_balance %}{{ row.left.closing_balance|floatformat:2|intcomma }}{% endif %}
+          </td>
+        </tr>
+        {% endif %}
+        {% if row.right %}
+        <tr>
+          <td>{{ row.right.group|slice:":3" }}</td>
+          <td class="indent-{{ row.right.tlevel }}">
+            {% if row.right.text %}{{ row.right.text }}{% else %}{{ row.right.group }}{% endif %}
+          </td>
+          <td class="amt">
+            {% if row.right.beginning_balance %}{{ row.right.beginning_balance|floatformat:2|intcomma }}{% endif %}
+          </td>
+          <td class="amt">
+            {% if row.right.closing_balance %}{{ row.right.closing_balance|floatformat:2|intcomma }}{% endif %}
+          </td>
+        </tr>
+        {% endif %}
+      {% endfor %}
+      
+      <tr class="total-row">
+        <td colspan="2">{{ page.total_label }}</td>
+        <td class="amt">{{ page.total_beginning|floatformat:2|intcomma }}</td>
+        <td class="amt">{{ page.total_closing|floatformat:2|intcomma }}</td>
+      </tr>
+    </tbody>
+  </table>
+  
+  {% if forloop.last and data.print_date %}
+  <div style="text-align:right; font-size:7pt; color:#808080; margin-top:8px;">
+    Printed: {{ data.print_date }}
+  </div>
+  {% endif %}
+  
+</div>
+{% endfor %}
+
+</body>
+</html>

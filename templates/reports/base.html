@@ -1,0 +1,72 @@
+{% load static %} 
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="shortcut icon" href="{% static 'img/sap_icon (1).png' %}" >
+<title>{% block title %}ACS Reports{% endblock %}</title>
+
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', Tahoma, sans-serif;
+    margin: 0; padding: 0;
+    background: #f5f5f5; color: #333;
+  }
+  .header {
+    background: #004b87; color: white;
+    padding: 15px 30px;
+    display: flex; justify-content: space-between; align-items: center;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+  }
+  .header h1 { margin: 0; font-size: 20px; }
+  .header .user-info { font-size: 14px; }
+  .container {
+    max-width: 1200px; margin: 20px auto;
+    padding: 0 20px;
+  }
+  .card {
+    background: white;
+    border-radius: 8px;
+    padding: 25px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    margin-bottom: 20px;
+  }
+  .btn {
+    display: inline-block; padding: 8px 16px;
+    background: #004b87; color: white;
+    border: none; border-radius: 4px;
+    text-decoration: none; cursor: pointer;
+    font-size: 14px;
+  }
+  .btn:hover { background: #003a6b; }
+  .btn-secondary { background: #6c757d; }
+  .alert {
+    padding: 12px 16px; border-radius: 4px;
+    margin-bottom: 15px;
+  }
+  .alert-danger { background: #f8d7da; color: #721c24; }
+  .alert-success { background: #d4edda; color: #155724; }
+  .alert-info { background: #d1ecf1; color: #0c5460; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 10px; text-align: left; border-bottom: 1px solid #dee2e6; }
+  th { background: #f8f9fa; font-weight: 600; }
+</style>
+{% block extra_head %}{% endblock %}
+</head>
+<body>
+  <div class="header">
+    <h1>🏢 ACS Reports</h1>
+    <div class="user-info">
+      {% if username %}
+        👤 {{ username }}{% if user_perm.is_admin %} <strong>[ADMIN]</strong>{% endif %}
+      {% endif %}
+    </div>
+  </div>
+  
+  <div class="container">
+    {% block content %}{% endblock %}
+  </div>
+</body>
+</html>

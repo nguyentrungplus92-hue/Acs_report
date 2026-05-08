@@ -1,0 +1,31 @@
+<style>
+  .note {
+    margin-top: 25px;
+    padding-top: 20px;
+    border-top: 1px solid #eee;
+    font-size: 13px;
+    color: #999;
+  }
+</style>
+{% extends "reports/base.html" %}
+
+{% block title %}Chưa đăng nhập{% endblock %}
+
+{% block content %}
+<div class="card" style="max-width: 500px; margin: 80px auto; text-align: center;">
+  <div style="font-size: 64px; margin: 20px 0;">🔒</div>
+  <h1 style="color: #d9534f;">Chưa đăng nhập</h1>
+  <p>Bạn cần đăng nhập từ hệ thống chính <strong>SCM_Control</strong> để truy cập <strong>ACS Reports</strong>.</p>
+  <!-- <p>Vui lòng:</p> -->
+  <a style="font-size: 15px; padding: 14px 32px;font-weight: 600;" href="http://10.92.184.241:8888/" class="btn">
+            Đăng nhập SCM Control
+        </a>
+  <!-- <ol style="text-align: left; display: inline-block;">
+    <li>Đăng nhập vào SCM_NAVI</li>
+    <li>Click menu "Báo cáo" để được điều hướng đến đây</li>
+  </ol> -->
+          <div class="note">
+            Sau khi đăng nhập, quay lại trang này để tiếp tục.
+        </div>
+</div>
+{% endblock %}

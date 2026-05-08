@@ -1,0 +1,448 @@
+{% load humanize %}{% load report_filters %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Journal Register - {{ data.company_name }}</title>
+<style>
+  @page { 
+    size: A4 landscape; 
+    margin: 5mm;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+  body { 
+    font-family: "Segoe UI", Tahoma, Verdana, sans-serif;
+    font-size: 10pt; 
+    background: #f0f0f0;
+  }
+  
+  .web-wrapper {
+    padding: 10px;
+  }
+  
+  /* PAGE - moi physical page */
+  /* MOI: min-height 195mm + position relative + padding-bottom 95px
+     de footer absolute LUON o day trang, khong overlap content */
+  .page { 
+    background: white;
+    padding: 15px;
+    padding-bottom: 95px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 195mm;
+    position: relative;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  
+  /* Header - tieu de Journal Register */
+  .sap-header-bar {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #b8cce4 100%);
+    background-color: #b8cce4;
+    border: 1px solid #8faadc;
+    padding: 4px 12px;
+    font-weight: bold;
+    font-size: 11pt;
+    color: #1f3864;
+    font-style: italic;
+    margin-bottom: 4px;
+    text-align: center;
+  }
+  
+  .doc-title {
+    text-align: center;
+    font-size: 11pt;
+    font-weight: bold;
+    color: #1f3864;
+    margin: 4px 0;
+  }
+  
+  /* Header info row - 4 cells horizontal */
+  table.header-info {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 4px 0;
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 8.5pt;
+    color: #0743ab;
+  }
+  table.header-info td {
+    padding: 2px 8px;
+    border: none;
+  }
+  table.header-info td.label {
+    font-weight: bold;
+    text-align: left;
+    width: 11%;
+  }
+  table.header-info td.value {
+    text-align: left;
+    width: 16%;
+    font-weight: normal;
+  }
+  table.header-info td.page-info {
+    text-align: right;
+    font-style: italic;
+    color: #595959;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+  }
+  
+  /* MAIN ITEMS TABLE */
+  table.items { 
+    width: 100%; 
+    border-collapse: collapse; 
+    table-layout: fixed; 
+    font-family: "Courier New", Consolas, "Lucida Console", monospace;
+    font-size: 7pt;
+    color: #0f26d7;
+    margin-top: 4px;
+  }
+  table.items th, table.items td { 
+    border: 1px solid #a0a0a0; 
+    padding: 1px 5px;
+    vertical-align: middle;
+    height: 17px;            /* fixed - đồng nhất Web/Print/PDF */
+    line-height: 1.15;       /* compact để fit 2 dòng */
+    overflow: hidden;        /* text quá dài bị cắt */
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+  table.items thead tr {
+    background: #dbe5f1;
+    color: #1f3864;
+  }
+  table.items th { 
+    text-align: center;
+    font-weight: bold;
+    padding: 3px 5px;
+    line-height: 1.15;
+    font-size: 8pt;
+  }
+  
+  /* Item table column widths (9 columns - SAP order) */
+  /* No | Text | Acct.code | Account name | Doc.amount | Debit | Credit | Description | Cost.ctr */
+  table.items .col-buzei { width: 3%; text-align: center; }
+  table.items .col-text  { width: 21%; text-align: left; }
+  table.items .col-acct  { width: 7%; text-align: left; }
+  table.items .col-acct-name { width: 21%; text-align: left; }
+  table.items .col-fc    { width: 9%; text-align: right; }
+  table.items .col-debit { width: 8%; text-align: right; }
+  table.items .col-credit{ width: 8%; text-align: right; }
+  table.items .col-desc  { width: 16%; text-align: left; }
+  table.items .col-kostl { width: 7%; text-align: left; }
+  
+  /* Total row */
+  tr.total-row {
+    background: #f5f8fc;
+    font-weight: bold;
+  }
+  tr.total-row td {
+    font-weight: bold;
+    border-top: 2px solid #1f3864;
+  }
+  
+  /* Footer - SAP-style: Entry left + 3 signature boxes right */
+  /* Dung TABLE layout thay vi flexbox vi wkhtmltopdf khong support flex tot */
+  /* Wrapper DIV absolute (table khong stretch tot voi absolute), 
+     table ben trong width 100% */
+  .footer-wrapper {
+    position: absolute;
+    left: 15px;
+    right: 15px;
+    bottom: 5px;
+  }
+  table.footer-layout {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+  table.footer-layout > tbody > tr > td {
+    vertical-align: top;
+    border: none;
+    padding: 0;
+  }
+  td.entry-cell {
+    width: 50%;
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 9pt;
+    color: #0743ab;
+    padding-top: 4px;
+    text-align: left;
+  }
+  td.entry-cell .label {
+    font-weight: bold;
+  }
+  td.signatures-cell {
+    width: 50%;
+    text-align: right;
+  }
+  table.signatures {
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+    width: 100%;
+    margin-left: auto;  /* dong sang ben phai */
+  }
+  table.signatures td {
+    border: 1px solid #000;
+    padding: 4px 8px;
+    vertical-align: top;
+    height: 50px;
+    width: 33.33%;
+    text-align: center;
+  }
+  table.signatures td.sig-label {
+    height: auto;
+    background: #f5f8fc;
+    font-weight: bold;
+    color: #1f3864;
+    text-align: center;
+    font-size: 9pt;
+    padding: 4px;
+  }
+  
+  /* Empty state */
+  .no-data {
+    text-align: center;
+    padding: 30px;
+    color: #999;
+    font-size: 11pt;
+    font-style: italic;
+  }
+  
+  .printed-line {
+    text-align: right;
+    font-size: 7.5pt;
+    color: #808080;
+    margin-top: 3px;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+  }
+  
+  .actions { 
+    margin: 0 0 15px 0;
+    padding: 8px;
+    background: white;
+    border-radius: 4px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+  }
+  .actions a {
+    display: inline-block; 
+    padding: 6px 14px;
+    background: #595959; 
+    color: white;
+    text-decoration: none; 
+    border-radius: 3px;
+    margin-right: 8px;
+    font-size: 9pt;
+  }
+  .actions a:hover { background: #404040; }
+  
+  /* PRINT */
+  /* FIX A: Bo min-height + position absolute trong @media print
+     de wkhtmltopdf paginate dung voi multi-document.
+     - WEB MODE: footer absolute o day .page (giu nguyen)
+     - PRINT MODE: footer flow tu nhien (tranh wkhtmltopdf bug
+       voi position:absolute trong multi-page documents) */
+  @media print {
+    body { background: white; }
+    .web-wrapper { padding: 0; }
+    .actions, .no-print { display: none !important; }
+    
+    /* OVERRIDE: bo min-height + position relative + padding-bottom
+       de wkhtmltopdf paginate dung */
+    .page { 
+      box-shadow: none; 
+      padding: 0;
+      padding-bottom: 0;       /* OVERRIDE: footer flow tu nhien */
+      margin: 0;
+      min-height: auto;        /* OVERRIDE: bo min-height 195mm */
+      position: static;        /* OVERRIDE: bo position relative */
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    .page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+    
+    /* OVERRIDE: footer flow tu nhien (khong absolute) trong print */
+    .footer-wrapper {
+      position: static;        /* OVERRIDE: bo position absolute */
+      left: auto;
+      right: auto;
+      bottom: auto;
+      margin-top: 8px;         /* spacing tu items table */
+    }
+    
+    table.items thead {
+      display: table-header-group;
+    }
+    table.items tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="web-wrapper">
+
+<div class="actions no-print">
+  <a href="javascript:window.history.back()">← Back</a>
+  <a href="javascript:window.print()">🖨️ Print</a>
+</div>
+
+{% if not data.has_data %}
+  <div class="page">
+    <div class="sap-header-bar">{{ data.company_name }} Journal Register</div>
+    <div class="no-data">
+      ⚠️ {{ data.error_message }}
+    </div>
+  </div>
+{% else %}
+  {% for doc in data.documents %}
+    {% for page in doc.pages %}
+      <div class="page">
+        
+        <!-- SAP-style header bar - chi co company name + Journal Register -->
+        <div class="sap-header-bar">{{ data.company_name }} Journal Register</div>
+        
+        <!-- Header info: 2 rows (theo design hien tai, chi doi label theo SAP) -->
+        <table class="header-info">
+          <tr>
+            <td class="label">Doc.type:</td>
+            <td class="value">{{ doc.header.bltxt }}</td>
+            <td class="label">Doc.no:</td>
+            <td class="value">{{ doc.header.belnr }}</td>
+            <td class="label">Doc.date:</td>
+            <td class="value">{% if doc.header.bldat %}{{ doc.header.bldat|date:"d/m/Y" }}{% endif %}</td>
+            <td class="page-info" colspan="2">
+              Page: {{ page.page_num }} / {{ doc.total_pages }}
+            </td>
+          </tr>
+          <tr>
+            <td class="label">Posting date:</td>
+            <td class="value">{% if doc.header.budat %}{{ doc.header.budat|date:"d/m/Y" }}{% endif %}</td>
+            <td class="label">Doc.currency:</td>
+            <td class="value">{{ doc.header.waers }}</td>
+            <td class="label">EX-Rate:</td>
+            <td class="value">
+              {% if doc.header.kursf and doc.header.waers != data.currency %}{% if doc.header.kursf_show_slash %}/{% endif %}{{ doc.header.kursf|money_abs:5 }}{% endif %}
+            </td>
+            <td colspan="2">&nbsp;</td>
+          </tr>
+        </table>
+        
+        <!-- Items table - SAP order: No | Text | Acct.code | Account name | Doc.amount | Debit | Credit | Description | Cost.ctr -->
+        <table class="items">
+          <thead>
+            <tr>
+              <th class="col-buzei">No</th>
+              <th class="col-text">Text</th>
+              <th class="col-acct">Acct.code</th>
+              <th class="col-acct-name">Account name</th>
+              <th class="col-fc">Doc.amount {{ doc.header.waers }}</th>
+              <th class="col-debit">Debit ({{ data.currency }})</th>
+              <th class="col-credit">Credit ({{ data.currency }})</th>
+              <th class="col-desc">Description</th>
+              <th class="col-kostl">Cost.ctr</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in page.items %}
+              <tr>
+                <td class="col-buzei">{{ forloop.counter|add:page.display_no_offset }}</td>
+                <td class="col-text">{{ item.sgtxt }}</td>
+                <td class="col-acct">{{ item.hkont }}</td>
+                <td class="col-acct-name">{{ item.txt50 }}</td>
+                <td class="col-fc">
+                  {% if item.signed_wrbtr %}{{ item.signed_wrbtr|money_by_curr:doc.header.waers }}{% endif %}
+                </td>
+                <td class="col-debit">
+                  {% if item.amount_debit %}{{ item.amount_debit|money:2 }}{% endif %}
+                </td>
+                <td class="col-credit">
+                  {% if item.amount_credit %}{{ item.amount_credit|money:2 }}{% endif %}
+                </td>
+                <td class="col-desc">{{ item.name1 }}</td>
+                <td class="col-kostl">{{ item.kostl }}</td>
+              </tr>
+            {% endfor %}
+            
+            {% if page.is_last_page %}
+              <!-- Total row - chi hien o LAST page cua document -->
+              <tr class="total-row">
+                <td colspan="4" style="text-align: right;">TOTAL:</td>
+                <td class="col-fc">
+                  {% if doc.header.total_wrbtr %}{{ doc.header.total_wrbtr|money_by_curr:doc.header.waers }}{% endif %}
+                </td>
+                <td class="col-debit">
+                  {% if doc.header.total_debit %}{{ doc.header.total_debit|money:2 }}{% endif %}
+                </td>
+                <td class="col-credit">
+                  {% if doc.header.total_credit %}{{ doc.header.total_credit|money:2 }}{% endif %}
+                </td>
+                <td colspan="2">&nbsp;</td>
+              </tr>
+            {% endif %}
+          </tbody>
+        </table>
+        
+        <!-- Footer - SAP-style: Entry left + 3 signature boxes right (chi hien o LAST page) -->
+        <!-- Dung TABLE layout thay vi flexbox vi wkhtmltopdf khong support flex -->
+        <!-- Wrapper DIV absolute, table ben trong width 100% (table khong stretch tot voi absolute) -->
+        {% if page.is_last_page %}
+          <div class="footer-wrapper">
+            <table class="footer-layout">
+              <tr>
+                <td class="entry-cell">
+                  <span class="label">Entry:</span> {{ doc.header.usnam }}
+                </td>
+                <td class="signatures-cell">
+                  <table class="signatures">
+                    <tr>
+                      <td class="sig-label">Manager</td>
+                      <td class="sig-label">Chief</td>
+                      <td class="sig-label">Charge</td>
+                    </tr>
+                    <tr>
+                      <td>&nbsp;</td>
+                      <td>&nbsp;</td>
+                      <td>&nbsp;</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+            </table>
+          </div>
+        {% endif %}
+        
+        {% if data.print_date %}
+          <div class="printed-line">
+            Printed: {{ data.print_date }}
+          </div>
+        {% endif %}
+        
+      </div>
+    {% endfor %}
+  {% endfor %}
+{% endif %}
+
+</div>
+
+</body>
+</html>

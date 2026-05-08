@@ -1,0 +1,55 @@
+[2026-04-29 13:36:34,435] INFO reports.sap_client - Connecting to SAP 10.209.11.76 (client 300)
+[2026-04-29 13:36:35,691] INFO reports.sap_client - SAP read_table(T001): 1 rows, 4 fields in 0.79s
+[2026-04-29 13:36:35,788] INFO reports.sap_client - SAP read_table(ADRC): 1 rows, 5 fields in 0.10s
+[2026-04-29 13:36:35,992] INFO reports.sap_client - SAP read_table(GLT0): 352 rows, 27 fields in 0.20s
+[2026-04-29 13:36:36,189] INFO reports.sap_client - SAP read_table(GLT0): 194 rows, 27 fields in 0.19s
+
+[1] Company V010: currency='USD'
+
+[2] GLT0 KHONG filter currency:
+--------------------------------------------------------------------------------
+  Total rows: 352
+  RTCUR distribution:
+    'EUR': 2 rows
+    'JPY': 34 rows
+    'SGD': 2 rows
+    'USD': 194 rows
+    'VND': 120 rows
+
+  Sum HSL01-16 theo RTCUR:
+    'EUR':                 0.00
+    'JPY':         1,412,340.21
+    'SGD':                -0.28
+    'USD':        -5,733,138.57
+    'VND':         4,320,798.64
+
+[3] GLT0 FILTER currency='USD':
+--------------------------------------------------------------------------------
+  Total rows: 194
+
+[4] Other field distributions (filtered):
+--------------------------------------------------------------------------------
+  RLDNR: {'00': 194}
+  RRCTY: {'0': 194}
+  RVERS: {'001': 194}
+  RPMAX: {'016': 194}
+  DRCRK: {'H': 99, 'S': 95}
+
+[5] Top 10 accounts (filtered, period 1-4):
+--------------------------------------------------------------------------------
+  5122500000:       -11,257,486.20
+  6210100000:        10,038,710.34
+  3381000000:        -6,224,159.82
+  1520000000:        -3,203,638.61
+  1122000000:         2,854,093.86
+  3310500000:         1,883,300.47
+  1510000000:        -1,302,436.69
+  5118100000:          -739,003.38
+  1590040000:           644,324.81
+  1520109900:           593,461.70
+
+[6] TOTAL ALL (filtered, period 1-4):
+  -5,733,138.57
+  (Should match SAP total Assets + Liab+Equity = 0)
+
+[Done]
