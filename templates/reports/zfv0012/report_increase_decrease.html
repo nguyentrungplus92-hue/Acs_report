@@ -1,0 +1,481 @@
+{% load humanize %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Profit Center: Increase and Decrease list - {{ data.company_code }}</title>
+<style>
+  @page {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+  body {
+    font-family: "Courier New", Consolas, "Lucida Console", monospace;
+    font-size: 9pt;
+    background: #f0f0f0;
+    color: #0743ab;
+  }
+  
+  .web-wrapper {
+    padding: 10px;
+  }
+  
+  /* PAGE - background xanh nhat giong SAP */
+  .page {
+    background: #f0f4ed;
+    padding: 15px 15px 8px 15px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    box-sizing: border-box;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  
+  /* SAP-style header bar */
+  .sap-header-bar {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #b8cce4 100%);
+    background-color: #b8cce4;
+    border-top: 1px solid #8faadc;
+    border-bottom: 1px solid #8faadc;
+    padding: 4px 12px;
+    font-weight: bold;
+    font-size: 11pt;
+    color: #1f3864;
+    font-style: italic;
+    margin-bottom: 8px;
+    text-align: center;
+    font-family: "Courier New", Consolas, monospace;
+  }
+  
+  /* Header section */
+  .header-section {
+    position: relative;
+    margin-bottom: 8px;
+    min-height: 80px;
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 9pt;
+  }
+  
+  .header-info {
+    width: 72%;
+  }
+  .header-info .row-top {
+    text-align: center;
+    margin-bottom: 4px;
+    min-height: 14px;
+  }
+  .header-info .row-period {
+    text-align: center;
+    margin-bottom: 4px;
+    min-height: 14px;
+  }
+  .header-info .row-company {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .header-info .row-group {
+    margin-top: 4px;
+    font-weight: bold;
+  }
+  
+  /* Sig boxes - 3 ô vuông sát nhau, đều cạnh */
+  .sig-boxes {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: flex;
+    width: 26%;
+    height: 80px;
+  }
+  .sig-boxes .sig-box {
+    flex: 1 1 0;
+    height: 80px;
+    border: 1px solid #000000;
+    background-color: #ffffff;
+    box-sizing: border-box;
+  }
+  .sig-boxes .sig-box + .sig-box {
+    border-left: none;
+  }
+  
+  /* Print stamp */
+  .printed-stamp {
+    font-size: 7.5pt;
+    color: #808080;
+    font-style: italic;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+    margin-bottom: 4px;
+  }
+  
+  /* Matrix scroll container (freeze panes) */
+  .matrix-scroll {
+    max-height: 75vh;
+    overflow: auto;
+    border: 1px solid #a0a0a0;
+    background: #ffffff;
+  }
+  
+  table.matrix {
+    /* width: 100% + table-layout: fixed -> cells phan bo theo % khai bao.
+       Tong: 5% + 17% + 6 * (9% + 4%) = 100%, fill 100% container, KHONG co
+       khoang trang ben phai. KHONG dung spacer column. */
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+    font-family: "Courier New", Consolas, "Lucida Console", monospace;
+    font-size: 8.5pt;
+    color: #0743ab;
+    margin-top: 0;
+    background: #ffffff;
+  }
+  table.matrix th, table.matrix td {
+    border-right: 1px solid #a0a0a0;
+    border-bottom: 1px solid #a0a0a0;
+    padding: 3px 5px;
+    vertical-align: top;
+    line-height: 1.3;
+  }
+  table.matrix th:first-child, table.matrix td:first-child {
+    border-left: 1px solid #a0a0a0;
+  }
+  table.matrix thead tr:first-child th {
+    border-top: 1px solid #a0a0a0;
+  }
+  
+  /* Sticky header rows - 3 rows */
+  table.matrix thead th {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #c8d6e9 100%);
+    background-color: #dbe5f1;
+    color: #1f3864;
+    text-align: center;
+    font-weight: bold;
+    font-size: 8.5pt;
+    padding: 4px 5px;
+    word-break: break-word;
+    position: sticky;
+    z-index: 2;
+  }
+  table.matrix thead tr:nth-child(1) th { top: 0; }
+  table.matrix thead tr:nth-child(2) th { top: 25px; }
+  table.matrix thead tr:nth-child(3) th { top: 50px; }
+  
+  /* Sticky left cols - BACKGROUND PHAI SOLID (khong inherit) de che 
+     cac cell phia sau khi scroll ngang. z-index cao hon cell thuong. */
+  table.matrix th.col-code, table.matrix td.col-code {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background-color: #ffffff;
+  }
+  table.matrix th.col-item, table.matrix td.col-item {
+    position: sticky;
+    left: 5%;
+    z-index: 2;
+    background-color: #ffffff;
+  }
+  
+  /* Top-left corner: thead cells co z-index cao nhat (cao hon both row sticky
+     va thead row sticky) de luon hien o goc tren trai khi scroll 2 chieu */
+  table.matrix thead th.col-code,
+  table.matrix thead th.col-item {
+    z-index: 4;
+    background: linear-gradient(to bottom, #dbe5f1 0%, #c8d6e9 100%) !important;
+    background-color: #dbe5f1 !important;
+  }
+  
+  /* Subtotal rows va section-start co background rieng - phai apply ca cho
+     sticky columns de mau dong nhat ca dong khi scroll ngang. */
+  tr.row-subtotal td.col-code,
+  tr.row-subtotal td.col-item {
+    background-color: #d9e7f5 !important;
+  }
+  
+  /* Column widths bang % - phan bo theo container.
+     SU DUNG <colgroup><col>: voi table-layout: fixed, browser doc widths
+     tu <col> elements de fix width cho toan bo column (khong phai tu hang
+     dau tien). Day la cach DUY NHAT de cot rieng le co width khac nhau khi
+     row 1 cua thead co colspan. */
+  table.matrix col.col-code {
+    width: 5%;
+  }
+  table.matrix col.col-item {
+    width: 17%;
+  }
+  table.matrix col.cc-col {
+    width: 9%;
+  }
+  table.matrix col.ratio-col {
+    width: 4%;
+  }
+  
+  /* CSS cho cells (van can de align text, padding, background) */
+  table.matrix th.col-code, table.matrix td.col-code {
+    text-align: left;
+    font-size: 8pt;
+  }
+  table.matrix th.col-item, table.matrix td.col-item {
+    text-align: left;
+  }
+  table.matrix th.cc-col, table.matrix td.cc-col {
+    text-align: right;
+    padding-right: 4px;
+    /* Cho phep wrap khi so qua dai (12+ chu so). 
+       break-all + overflow-wrap: anywhere de tach so an toan xuong dong. */
+    word-break: break-all;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  table.matrix th.ratio-col, table.matrix td.ratio-col {
+    text-align: right;
+    padding-right: 3px;
+    color: #555;
+    font-size: 8pt;
+    font-style: italic;
+    /* Ratio thuong ngan (vd '100.0', '-28.4'), header dung 'Ratio' (5 chars) */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  
+  table.matrix thead .label-cell {
+    text-align: right;
+    font-weight: bold;
+    font-style: italic;
+    background-color: #c8d6e9 !important;
+  }
+  
+  /* Position rows - hien thi PHANG, khong phan cap mau theo tlevel (giong SAP) */
+  tr.row-position {
+    font-weight: normal;
+  }
+  tr.row-position td {
+    color: #0743ab;
+  }
+  
+  /* Subtotal rows (vd 'B99Z-00 Material costs', 'E99Z-00 Sales', 'D99Z-00 Cost
+     of products manufactured'): hien thi voi nen xanh nhat de phan biet ro
+     voi cac leaf rows. Bold + viền tren/duoi de tao 'subtotal band' nhin ro. */
+  tr.row-subtotal td {
+    font-weight: bold;
+    background-color: #d9e7f5 !important;
+    border-top: 1.5px solid #5b8db8 !important;
+    border-bottom: 1.5px solid #5b8db8 !important;
+  }
+  tr.row-subtotal td.col-code,
+  tr.row-subtotal td.col-item {
+    font-weight: bold;
+    background-color: #d9e7f5 !important;
+  }
+  
+  /* Section start rows (vd 'A000', 'B000-00', 'E000-00', 'F000-00'):
+     SAP de 1 dong trong tren section moi. Mo phong bang border-top dam hon
+     + padding-top de tao gap visual. */
+  tr.row-section-start td {
+    border-top: 2px solid #93b9e0 !important;
+    padding-top: 6px;
+  }
+  
+  /* Tat ca tlevel deu cung mau nen va color, khong phan biet subtotal vs leaf
+     De giong SAP report goc - hien thi flat */
+  
+  /* Negative numbers in red (giong SAP) */
+  td.cc-col.neg, td.ratio-col.neg {
+    color: #c00;
+  }
+  
+  /* No data */
+  .no-data {
+    text-align: center;
+    padding: 30px;
+    color: #999;
+    font-size: 11pt;
+    font-style: italic;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+  }
+  
+  /* Top action bar */
+  .actions {
+    margin: 0 0 15px 0;
+    padding: 8px;
+    background: white;
+    border-radius: 4px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    font-family: "Segoe UI", Tahoma, sans-serif;
+  }
+  .actions a {
+    display: inline-block;
+    padding: 6px 14px;
+    background: #595959;
+    color: white;
+    text-decoration: none;
+    border-radius: 3px;
+    margin-right: 8px;
+    font-size: 9pt;
+  }
+  .actions a:hover { background: #404040; }
+  
+  /* PRINT */
+  @media print {
+    body { background: white; }
+    .web-wrapper { padding: 0; }
+    .actions, .no-print { display: none !important; }
+    
+    .page {
+      box-shadow: none;
+      padding: 0;
+      margin: 0;
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      background: #f0f4ed;
+    }
+    .page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+    
+    table.matrix th, table.matrix td {
+      font-size: 7.5pt;
+      padding: 2px 4px;
+    }
+    table.matrix thead {
+      display: table-header-group;
+    }
+    table.matrix tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    
+    .matrix-scroll {
+      max-height: none !important;
+      overflow: visible !important;
+      border: none !important;
+    }
+    table.matrix thead th,
+    table.matrix th.col-code, table.matrix td.col-code,
+    table.matrix th.col-item, table.matrix td.col-item {
+      position: static !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="web-wrapper">
+
+<div class="actions no-print">
+  <a href="javascript:window.history.back()">← Back</a>
+  <a href="javascript:window.print()">🖨️ Print</a>
+</div>
+
+{% if not data.pages %}
+  <div class="page">
+    <div class="sap-header-bar">Profit Center : Increase and Decrease list</div>
+    <div class="no-data">
+      ⚠️ No data found for the selected criteria.
+    </div>
+  </div>
+{% else %}
+  {% for page in data.pages %}
+    <div class="page">
+      
+      <!-- SAP-style header bar -->
+      <div class="sap-header-bar">Profit Center : Increase and Decrease list</div>
+      
+      <!-- Header section: left info + sig boxes -->
+      <div class="header-section">
+        <div class="header-info">
+          {% if data.print_date %}
+            <div class="printed-stamp">Print: {{ data.print_date }}</div>
+          {% endif %}
+          <div class="row-top">({{ data.currency }})</div>
+          <div class="row-period">{{ data.period_label }}</div>
+          <div class="row-company">
+            <div class="company">{{ data.company_code }}&nbsp;&nbsp;{{ data.company_name }}</div>
+            <div class="page-no">Page. {{ page.page_no }} / {{ data.pages|length }}</div>
+          </div>
+          <div class="row-group">Profit Center Group: {{ data.setnm }} - {{ data.setnm_description }}</div>
+        </div>
+        
+        <!-- 3 o chu ky -->
+        <div class="sig-boxes">
+          <div class="sig-box">&nbsp;</div>
+          <div class="sig-box">&nbsp;</div>
+          <div class="sig-box">&nbsp;</div>
+        </div>
+      </div>
+      
+      <!-- Main matrix table -->
+      <div class="matrix-scroll">
+      <table class="matrix">
+        <colgroup>
+          <col class="col-code" />
+          <col class="col-item" />
+          {% for col in page.columns %}
+            <col class="cc-col" />
+            <col class="ratio-col" />
+          {% endfor %}
+        </colgroup>
+        <thead>
+          <!-- Row 1: "Account Group" label + "Profit Center / Group" label + Group/PC codes -->
+          <tr>
+            <th class="col-code label-cell">Account Group</th>
+            <th class="col-item label-cell">Profit Center / Group</th>
+            {% for col in page.columns %}
+              <th colspan="2">{{ col.col_code }}</th>
+            {% endfor %}
+          </tr>
+          <!-- Row 2: empty + Group/PC names -->
+          <tr>
+            <th class="col-code">&nbsp;</th>
+            <th class="col-item">&nbsp;</th>
+            {% for col in page.columns %}
+              <th colspan="2">{{ col.col_text }}</th>
+            {% endfor %}
+          </tr>
+          <!-- Row 3: sub-header Amount + Ratio (%) -->
+          <tr>
+            <th class="col-code">&nbsp;</th>
+            <th class="col-item">&nbsp;</th>
+            {% for col in page.columns %}
+              <th class="cc-col">Amount</th>
+              <th class="ratio-col">Ratio</th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.rows %}
+            <tr class="row-position{% if row.position.is_subtotal %} row-subtotal{% endif %}{% if row.position.is_section_start %} row-section-start{% endif %}">
+              <td class="col-code">{{ row.position.versvalue }}</td>
+              <td class="col-item">{{ row.position.keytxt }}</td>
+              {% for cell in row.cells %}
+                <td class="cc-col {% if cell.amount < 0 %}neg{% endif %}">{% if cell.is_zero %}&nbsp;{% else %}{{ cell.amount_formatted }}{% endif %}</td>
+                <td class="ratio-col {% if cell.ratio < 0 %}neg{% endif %}">{% if cell.is_zero %}&nbsp;{% else %}{{ cell.ratio_formatted }}{% endif %}</td>
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div><!-- /matrix-scroll -->
+      
+    </div>
+  {% endfor %}
+{% endif %}
+
+</div>
+
+</body>
+</html>

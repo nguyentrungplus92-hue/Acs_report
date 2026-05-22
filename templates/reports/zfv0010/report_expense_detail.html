@@ -1,0 +1,554 @@
+{% load humanize %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Expense detail list (CCA) - {{ data.company_code }} - {{ data.period_label_short }}</title>
+<style>
+  @page {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+  body {
+    font-family: "Courier New", Consolas, "Lucida Console", monospace;
+    font-size: 9pt;
+    /* background: #f0f0f0; */
+    color: #0743ab;
+  }
+  
+  .web-wrapper {
+    padding: 10px;
+  }
+  
+  /* PAGE - background xanh nhat giong SAP */
+  .page {
+    /* background: #f0f4ed;       nen xanh nhat nhu SAP - light olive/sage */
+    padding: 15px 15px 8px 15px;
+    margin-bottom: 20px;
+    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    box-sizing: border-box;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  .page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+  
+  /* SAP-style header bar - top */
+  .sap-header-bar {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #b8cce4 100%);
+    background-color: #b8cce4;
+    border-top: 1px solid #8faadc;
+    border-bottom: 1px solid #8faadc;
+    padding: 4px 12px;
+    font-weight: bold;
+    font-size: 11pt;
+    color: #1f3864;
+    font-style: italic;
+    margin-bottom: 8px;
+    text-align: center;
+    font-family: "Courier New", Consolas, monospace;
+  }
+  
+  /* Header section - sig boxes float right */
+  .header-section {
+    position: relative;
+    margin-bottom: 8px;
+    min-height: 80px;
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 9pt;
+  }
+  
+  /* Header info rows: 3 rows (top label, period, company+page) */
+  .header-info {
+    width: 72%;        /* Chua space cho sig-boxes ben phai (28%) */
+  }
+  .header-info .row-top {
+    text-align: center;
+    margin-bottom: 4px;
+    min-height: 14px;
+  }
+  .header-info .row-period {
+    text-align: center;
+    margin-bottom: 4px;
+    min-height: 14px;
+  }
+  .header-info .row-company {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .header-info .row-company .company {
+    text-align: left;
+  }
+  .header-info .row-company .page-no {
+    text-align: right;
+  }
+  
+  /* 3 o chu ky o goc tren ben phai - empty boxes, no label */
+  .sig-boxes {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: table;
+    table-layout: fixed;
+    border-collapse: collapse;
+    width: 26%;
+  }
+  .sig-boxes .sig-box-row { display: table-row; }
+  .sig-boxes .sig-box {
+    display: table-cell;
+    width: 33.33%;
+    height: 70px;
+    border: 1px solid #000000;
+    background-color: #ffffff;
+    vertical-align: top;
+  }
+  .sig-boxes .sig-box + .sig-box {
+    border-left: none;
+  }
+  
+  /* Print stamp */
+  .printed-stamp {
+    font-size: 7.5pt;
+    color: #808080;
+    font-style: italic;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+    margin-bottom: 4px;
+  }
+  
+  /* Main matrix table */
+  /* === FREEZE PANES (giong Excel) ===
+     Wrap table trong .matrix-scroll de moi page co scroll container rieng.
+     Sticky header rows (thead th) + sticky cols (col-code, col-item).
+     z-index layers:
+       - corner (header x left-cols): 3
+       - header rows: 2
+       - left cols: 1
+       - body cells: 0 (default)
+  */
+  .matrix-scroll {
+    max-height: 75vh;        /* gioi han chieu cao -> tao scroll dung */
+    overflow: auto;
+    border: 1px solid #a0a0a0;
+    background: #ffffff;
+  }
+  
+  table.matrix {
+    width: 100%;
+    border-collapse: separate;   /* "separate" can thiet de sticky border lien tuc */
+    border-spacing: 0;
+    table-layout: fixed;
+    font-family: "Courier New", Consolas, "Lucida Console", monospace;
+    font-size: 8.5pt;
+    color: #0743ab;
+    margin-top: 0;
+    background: #ffffff;
+  }
+  table.matrix th, table.matrix td {
+    border-right: 1px solid #a0a0a0;
+    border-bottom: 1px solid #a0a0a0;
+    padding: 3px 5px;
+    vertical-align: top;
+    line-height: 1.3;
+  }
+  /* Cell dau tien moi row co border-left */
+  table.matrix th:first-child, table.matrix td:first-child {
+    border-left: 1px solid #a0a0a0;
+  }
+  /* Row dau cua thead co border-top */
+  table.matrix thead tr:first-child th {
+    border-top: 1px solid #a0a0a0;
+  }
+  
+  /* Sticky header rows */
+  table.matrix thead th {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #c8d6e9 100%);
+    background-color: #dbe5f1;
+    color: #1f3864;
+    text-align: center;
+    font-weight: bold;
+    font-size: 8.5pt;
+    padding: 4px 5px;
+    word-break: break-word;
+    position: sticky;
+    z-index: 2;
+  }
+  table.matrix thead tr:nth-child(1) th { top: 0; }
+  table.matrix thead tr:nth-child(2) th { top: 25px; }   /* offset = chieu cao row 1 */
+  
+  /* Sticky left cols (Code + Cost Element) */
+  table.matrix th.col-code, table.matrix td.col-code {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: #ffffff;       /* can co background opaque de che cells phia sau khi scroll */
+  }
+  table.matrix th.col-item, table.matrix td.col-item {
+    position: sticky;
+    z-index: 1;
+    background: #ffffff;
+  }
+  /* col-item.left offset = width cua col-code (7% cua table width)
+     Vi table-layout fixed + 100% width, offset can dung pixel xap xi.
+     Cach an toan: dung calc theo % container.
+     Cach don gian + chinh xac: set explicit pixel cho col-code va col-item left offset.
+  */
+  
+  /* Top-left corner (thead x left-cols) - phai dam bao z-index cao nhat */
+  table.matrix thead th.col-code,
+  table.matrix thead th.col-item {
+    z-index: 3;
+    background: linear-gradient(to bottom, #dbe5f1 0%, #c8d6e9 100%) !important;
+    background-color: #dbe5f1 !important;
+  }
+  
+  /* Override background sticky cho row Position (giu mau theo tlevel khi scroll) */
+  tr.row-position td.col-code,
+  tr.row-position td.col-item {
+    background: inherit;
+  }
+  tr.row-position.tlevel-5 td.col-code,
+  tr.row-position.tlevel-5 td.col-item {
+    background-color: #d6e4f5 !important;
+  }
+  tr.row-position.tlevel-4 td.col-code,
+  tr.row-position.tlevel-4 td.col-item {
+    background-color: #93b9e0 !important;
+  }
+  tr.row-position.tlevel-3 td.col-code,
+  tr.row-position.tlevel-3 td.col-item {
+    background-color: #1f3864 !important;
+    color: #ffffff !important;
+  }
+  
+  /* Account rows odd/even - phai keep background khi sticky */
+  table.matrix tbody tr.row-account:nth-child(odd) td.col-code,
+  table.matrix tbody tr.row-account:nth-child(odd) td.col-item {
+    background-color: #ffffff;
+  }
+  table.matrix tbody tr.row-account:nth-child(even) td.col-code,
+  table.matrix tbody tr.row-account:nth-child(even) td.col-item {
+    background-color: #f4f4f4;
+  }
+  
+  /* Column widths: code | cost element | up to 8 CC columns
+     Pixel-based de sticky left work chinh xac (col-item.left = col-code.width).
+     col-code = 100px, col-item = 220px, moi cot CC = auto (chia deu space con lai).
+  */
+  table.matrix th.col-code, table.matrix td.col-code {
+    width: 100px;
+    min-width: 100px;
+    max-width: 100px;
+    text-align: left;
+    font-size: 8pt;
+    left: 0;
+  }
+  table.matrix th.col-item, table.matrix td.col-item {
+    width: 220px;
+    min-width: 220px;
+    max-width: 220px;
+    text-align: left;
+    left: 100px;       /* = width cua col-code */
+  }
+  table.matrix th.cc-col, table.matrix td.cc-col {
+    width: auto;
+    min-width: 90px;
+    text-align: right;
+    padding-right: 6px;
+  }
+  
+  /* Header rowspan/colspan styles */
+  table.matrix thead .label-cell {
+    text-align: right;
+    font-weight: bold;
+    font-style: italic;
+    background-color: #c8d6e9 !important;
+  }
+  
+  /* Alternate row stripes - trang / xam rat nhat (cho contrast voi Position) */
+  table.matrix tbody tr.row-account:nth-child(odd) {
+    background: #ffffff;
+  }
+  table.matrix tbody tr.row-account:nth-child(even) {
+    background: #f4f4f4;
+  }
+  
+  /* Position rows - phan cap 3 mau theo tlevel
+     tlevel=3: Grand total (ZZZZ-ZZ "Total")     - xanh navy dam (chu trang)
+     tlevel=4: Major subtotal (C000-00, C100-00) - xanh trung binh
+     tlevel=5: Minor subtotal (H000-00, J000-00) - xanh nhe
+  */
+  tr.row-position {
+    font-weight: bold;
+  }
+  tr.row-position td {
+    font-weight: bold;
+    color: #1f3864;
+  }
+  tr.row-position td.col-item {
+    font-style: normal;
+  }
+  
+  /* tlevel=5: Minor subtotal - xanh blue nhe */
+  tr.row-position.tlevel-5 {
+    background: #d6e4f5 !important;
+  }
+  tr.row-position.tlevel-5 td {
+    border-top: 1.5px solid #6b8fb5;
+    border-bottom: 1px solid #b0c4d8;
+    font-size: 8.5pt;
+    color: #1f3864 !important;
+  }
+  
+  /* tlevel=4: Major subtotal - xanh blue trung binh, dam ro net */
+  tr.row-position.tlevel-4 {
+    background: #93b9e0 !important;
+  }
+  tr.row-position.tlevel-4 td {
+    border-top: 2px solid #4a7ba8;
+    border-bottom: 1.5px solid #4a7ba8;
+    font-size: 9pt;
+    color: #0c2340 !important;
+  }
+  
+  /* tlevel=3: Grand total - xanh navy dam nhat, chu trang */
+  tr.row-position.tlevel-3 {
+    background: #1f3864 !important;
+    color: #ffffff !important;
+  }
+  tr.row-position.tlevel-3 td {
+    border-top: 2.5px solid #0c2340;
+    border-bottom: 2.5px solid #0c2340;
+    color: #ffffff !important;
+    font-size: 10pt;
+  }
+  tr.row-position.tlevel-3 td.col-code {
+    color: #ffffff !important;
+  }
+  
+  /* Account rows */
+  tr.row-account td.col-code {
+    color: #1f3864;
+  }
+  
+  /* Total column (chi xuat hien o page cuoi neu N_CC < 8) */
+  table.matrix th.total-col {
+    background: linear-gradient(to bottom, #ffe699 0%, #ffd966 100%) !important;
+    background-color: #ffe699 !important;
+    color: #7f6000;
+  }
+  table.matrix td.total-col {
+    background-color: #fff2cc !important;
+    font-weight: bold;
+    color: #7f6000;
+  }
+  /* Position total cell - giu mau theo tlevel, dam hon nen 1 chut */
+  tr.row-position.tlevel-5 td.total-col {
+    background-color: #c0d4e8 !important;
+  }
+  tr.row-position.tlevel-4 td.total-col {
+    background-color: #7da3ca !important;
+  }
+  tr.row-position.tlevel-3 td.total-col {
+    background-color: #0c2340 !important;
+    color: #ffffff !important;
+  }
+  
+  /* Indent text by tlevel */
+  .indent-0 { padding-left: 4px; }
+  .indent-1 { padding-left: 12px; }
+  .indent-2 { padding-left: 20px; }
+  .indent-3 { padding-left: 28px; }
+  .indent-4 { padding-left: 36px; }
+  .indent-5 { padding-left: 44px; }
+  
+  /* No data */
+  .no-data {
+    text-align: center;
+    padding: 30px;
+    color: #999;
+    font-size: 11pt;
+    font-style: italic;
+    font-family: "Segoe UI", Tahoma, sans-serif;
+  }
+  
+  /* Top action bar (web only) */
+  .actions {
+    margin: 0 0 15px 0;
+    padding: 8px;
+    background: white;
+    border-radius: 4px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+    font-family: "Segoe UI", Tahoma, sans-serif;
+  }
+  .actions a {
+    display: inline-block;
+    padding: 6px 14px;
+    background: #595959;
+    color: white;
+    text-decoration: none;
+    border-radius: 3px;
+    margin-right: 8px;
+    font-size: 9pt;
+  }
+  .actions a:hover { background: #404040; }
+  
+  /* PRINT */
+  @media print {
+    body { background: white; }
+    .web-wrapper { padding: 0; }
+    .actions, .no-print { display: none !important; }
+    
+    .page {
+      box-shadow: none;
+      padding: 0;
+      margin: 0;
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      background: #f0f4ed;
+    }
+    .page:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+    
+    table.matrix th,
+    table.matrix td {
+      font-size: 7.5pt;
+      padding: 2px 4px;
+    }
+    table.matrix thead {
+      display: table-header-group;
+    }
+    table.matrix tr {
+      page-break-inside: avoid;
+      break-inside: avoid;
+    }
+    
+    /* Disable freeze panes khi in: bo sticky + scroll container */
+    .matrix-scroll {
+      max-height: none !important;
+      overflow: visible !important;
+      border: none !important;
+    }
+    table.matrix thead th,
+    table.matrix th.col-code, table.matrix td.col-code,
+    table.matrix th.col-item, table.matrix td.col-item {
+      position: static !important;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="web-wrapper">
+
+<div class="actions no-print">
+  <a href="javascript:window.history.back()">← Back</a>
+  <a href="javascript:window.print()">🖨️ Print</a>
+</div>
+
+{% if not data.pages %}
+  <div class="page">
+    <div class="sap-header-bar">Expense detail list (CCA)</div>
+    <div class="no-data">
+      ⚠️ No data found for the selected criteria.
+    </div>
+  </div>
+{% else %}
+  {% for page in data.pages %}
+    <div class="page">
+      
+      <!-- SAP-style header bar -->
+      <div class="sap-header-bar">Expense detail list (CCA)</div>
+      
+      <!-- Header section: left info column + sig boxes top right -->
+      <div class="header-section">
+        <div class="header-info">
+          {% if data.print_date %}
+            <div class="printed-stamp">Print: {{ data.print_date }}</div>
+          {% endif %}
+          <div class="row-top">{{ data.output_mode_label }} ({{ data.currency }})</div>
+          <div class="row-period">{{ data.period_label }}</div>
+          <div class="row-company">
+            <div class="company">{{ data.company_code }}&nbsp;&nbsp;{{ data.company_name }}</div>
+            <div class="page-no">Page. {{ page.page_number }} / {{ data.total_pages }}</div>
+          </div>
+        </div>
+        
+        <!-- 3 o chu ky o goc tren ben phai (empty boxes, no label - giong SAP) -->
+        <div class="sig-boxes">
+          <div class="sig-box-row">
+            <div class="sig-box">&nbsp;</div>
+            <div class="sig-box">&nbsp;</div>
+            <div class="sig-box">&nbsp;</div>
+          </div>
+        </div>
+      </div>
+      
+      <!-- Main matrix table - wrap in scroll container cho freeze panes -->
+      <div class="matrix-scroll">
+      <table class="matrix">
+        <thead>
+          <!-- Row 1: "Cost Element" label (col Code) + "Cost Center" label (col Item)
+                     + Cost Center codes (1AAB00, 1ACB00...) -->
+          <tr>
+            <th class="col-code label-cell">Cost Element</th>
+            <th class="col-item label-cell">Cost Center</th>
+            {% for col in page.columns %}
+              {% if col.is_total %}
+                <th class="cc-col total-col">{{ col.ktext }}</th>
+              {% else %}
+                <th class="cc-col">{{ col.kostl|cut:" " }}</th>
+              {% endif %}
+            {% endfor %}
+          </tr>
+          <!-- Row 2: empty (Code col + Item col) + Cost Center names (DP, PBX...) -->
+          <tr>
+            <th class="col-code">&nbsp;</th>
+            <th class="col-item">&nbsp;</th>
+            {% for col in page.columns %}
+              {% if col.is_total %}
+                <th class="cc-col total-col">&nbsp;</th>
+              {% else %}
+                <th class="cc-col">{{ col.ktext }}</th>
+              {% endif %}
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in page.rows %}
+            <tr class="{% if row.node_type == 'P' %}row-position tlevel-{{ row.tlevel }}{% else %}row-account{% endif %}">
+              <td class="col-code">{{ row.code }}</td>
+              <td class="col-item indent-{{ row.indent_level }}">{{ row.text }}</td>
+              {% for c in row.cells %}
+                {% if c.is_total %}
+                  <td class="cc-col total-col">{% if c.is_zero %}&nbsp;{% else %}{{ c.formatted }}{% endif %}</td>
+                {% else %}
+                  <td class="cc-col">{% if c.is_zero %}&nbsp;{% else %}{{ c.formatted }}{% endif %}</td>
+                {% endif %}
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div><!-- /matrix-scroll -->
+      
+    </div>
+  {% endfor %}
+{% endif %}
+
+</div>
+
+</body>
+</html>

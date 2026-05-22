@@ -1,0 +1,200 @@
+{% extends "reports/base.html" %}
+
+{% block title %}Profit Center Increase/Decrease List - Selection Screen{% endblock %}
+
+{% block extra_head %}
+<style>
+  .form-row { margin-bottom: 12px; }
+  .form-row label { display: inline-block; width: 220px; font-weight: 600; vertical-align: top; }
+  .form-row input[type="text"], 
+  .form-row input[type="number"],
+  .form-row select {
+    padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
+    width: 200px; font-family: 'Segoe UI', Tahoma, sans-serif;
+    text-transform: uppercase;
+  }
+  .form-row input[type="number"] {
+    text-transform: none;
+  }
+  .form-row select { width: 250px; }
+  fieldset.collapsible {
+    padding: 0; border: 1px solid #dee2e6; border-radius: 4px;
+    margin-bottom: 20px; position: relative;
+  }
+  fieldset.collapsible details > summary {
+    cursor: pointer; padding: 10px 15px; list-style: none; user-select: none;
+    display: flex; align-items: center; gap: 8px;
+  }
+  fieldset.collapsible details > summary:hover { background: #f0f4fa; }
+  fieldset.collapsible details > summary::-webkit-details-marker { display: none; }
+  fieldset.collapsible .legend-like { font-weight: 600; color: #1f3864; font-size: 14px; }
+  fieldset.collapsible .toggle-btn { color: #1f3864; line-height: 1; font-size: 0; }
+  fieldset.collapsible details:not([open]) > summary .toggle-btn::before {
+    content: '▶'; font-size: 11px;
+  }
+  fieldset.collapsible details[open] > summary .toggle-btn::before {
+    content: '▼'; font-size: 11px;
+  }
+  fieldset.collapsible .summary-hint { color: #6c757d; font-weight: normal; font-size: 12px; }
+  fieldset.collapsible .collapsible-content { padding: 10px 15px 15px 15px; border-top: 1px solid #e0e6ed; }
+  .range-pair { display: inline-block; }
+  .range-pair input { width: 140px; margin-right: 5px; }
+  .range-pair .sep { margin: 0 5px; color: #666; }
+  fieldset { border: 1px solid #dee2e6; border-radius: 4px; padding: 15px; margin-bottom: 20px; }
+  legend { font-weight: 600; padding: 0 10px; color: #1f3864; }
+  .output-format label { margin-right: 20px; font-weight: normal; width: auto; }
+  .checkbox-row label { width: auto; font-weight: normal; }
+  .radio-row { margin: 8px 0; }
+  .radio-row label { font-weight: normal; width: auto; margin-right: 15px; display: inline; }
+  small { color: #6c757d; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h2>📊 Profit Center Increase/Decrease List (ZFV012)</h2>
+    <a href="/" class="btn btn-secondary">← Dashboard</a>
+  </div>
+  <p>Báo cáo Tăng/Giảm theo Profit Center Group hierarchy × Account Group - Port từ ABAP ZRFV0012</p>
+  
+  {% if error_message %}
+    <div class="alert alert-danger">❌ {{ error_message }}</div>
+  {% endif %}
+  
+  {% if allowed_companies %}
+    <div class="alert alert-info">
+      <strong>Company Codes bạn được truy cập:</strong> 
+      {% for code in allowed_companies %}
+        <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">{{ code }}</span>
+      {% endfor %}
+    </div>
+  {% endif %}
+  
+  <form method="post" action="">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+      <div class="alert alert-danger">{{ form.non_field_errors }}</div>
+    {% endif %}
+    
+    <fieldset>
+      <legend>Thông tin cơ bản</legend>
+      <div class="form-row">
+        <label for="{{ form.bukrs.id_for_label }}">Company Code:</label>
+        {{ form.bukrs }} {{ form.bukrs.errors }}
+      </div>
+      <div class="form-row">
+        <label for="{{ form.gjahr.id_for_label }}">Fiscal Year:</label>
+        {{ form.gjahr }} {{ form.gjahr.errors }}
+        <br><small style="margin-left: 220px;">Năm tài chính (vd: 2026)</small>
+      </div>
+      <div class="form-row">
+        <label>Fiscal Period:</label>
+        <span class="range-pair">{{ form.monat_from }}<span class="sep">→</span>{{ form.monat_to }}</span>
+        <br><small style="margin-left: 220px;">Kỳ kế toán Nhật (01-12). Period 01 = Tháng 4. Để trống "To" nếu 1 period.</small>
+        {{ form.monat_from.errors }} {{ form.monat_to.errors }}
+      </div>
+    </fieldset>
+    
+    <fieldset>
+      <legend>Row format: FS Version</legend>
+      <div class="form-row">
+        <label for="{{ form.versn.id_for_label }}">FS Version:</label>
+        {{ form.versn }} {{ form.versn.errors }}
+        <br><small style="margin-left: 220px;">Default: <code>WIN2</code></small>
+      </div>
+    </fieldset>
+    
+    <fieldset>
+      <legend>Column format: Profit Center Group</legend>
+      <div class="form-row">
+        <label for="{{ form.bukrs_group.id_for_label }}">Company Code (Group):</label>
+        {{ form.bukrs_group }} {{ form.bukrs_group.errors }}
+      </div>
+      <div class="form-row">
+        <label for="{{ form.setnm.id_for_label }}">Profit Center Group:</label>
+        {{ form.setnm }} {{ form.setnm.errors }}
+        <br><small style="margin-left: 220px;">Default: <code>PCV</code></small>
+      </div>
+      <div class="form-row">
+        <label for="{{ form.display_mode.id_for_label }}">Display mode:</label>
+        {{ form.display_mode }} {{ form.display_mode.errors }}
+      </div>
+      <div class="form-row checkbox-row">
+        <label>&nbsp;</label>
+        {{ form.hide_zero_pc }}
+        <label for="{{ form.hide_zero_pc.id_for_label }}">Hide Prof Ctr with 0 amount</label>
+      </div>
+    </fieldset>
+    
+    <fieldset>
+      <legend>Options</legend>
+      <div class="form-row checkbox-row">
+        <label>&nbsp;</label>
+        {{ form.print_date_stamp }}
+        <label for="{{ form.print_date_stamp.id_for_label }}">Print date stamp</label>
+      </div>
+    </fieldset>
+    
+    <fieldset class="collapsible">
+      <details>
+        <summary>
+          <span class="legend-like">Tùy chọn nâng cao</span>
+          <span class="toggle-btn" aria-hidden="true">▶</span>
+          <span class="summary-hint">(Set Class, GLPCT filter, Chart of Accounts, Production/Sales Group)</span>
+        </summary>
+        <div class="collapsible-content">
+          <div class="form-row">
+            <label for="{{ form.stcls.id_for_label }}">Set Class:</label>
+            {{ form.stcls }}
+            <br><small style="margin-left: 220px;">Default: <code>0106</code> (Profit Center Group)</small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.rldnr.id_for_label }}">Ledger (RLDNR):</label>
+            {{ form.rldnr }}
+            <br><small style="margin-left: 220px;">Default: <code>8A</code></small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.rrcty.id_for_label }}">Record Type:</label>
+            {{ form.rrcty }}
+            <br><small style="margin-left: 220px;">Default: <code>0</code> (Actual)</small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.rvers.id_for_label }}">Version:</label>
+            {{ form.rvers }}
+            <br><small style="margin-left: 220px;">Default: <code>000</code></small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.stagr.id_for_label }}">Statistical key figure:</label>
+            {{ form.stagr }}
+            <br><small style="margin-left: 220px;">{{ form.stagr.help_text }}</small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.ktopl.id_for_label }}">Chart of Accounts:</label>
+            {{ form.ktopl }}
+            <br><small style="margin-left: 220px;">Default: <code>PCV</code></small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.p_grp.id_for_label }}">Production Group:</label>
+            {{ form.p_grp }}
+            <br><small style="margin-left: 220px;">{{ form.p_grp.help_text }}</small>
+          </div>
+          <div class="form-row">
+            <label for="{{ form.s_grp.id_for_label }}">Sales Group:</label>
+            {{ form.s_grp }}
+            <br><small style="margin-left: 220px;">{{ form.s_grp.help_text }}</small>
+          </div>
+        </div>
+      </details>
+    </fieldset>
+    
+    <fieldset class="output-format">
+      <legend>Output Format</legend>
+      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML</label>
+      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
+    </fieldset>
+    
+    <button type="submit" class="btn">▶ Chạy báo cáo</button>
+  </form>
+</div>
+{% endblock %}

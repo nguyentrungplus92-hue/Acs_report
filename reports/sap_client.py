@@ -14,6 +14,16 @@ Cấu trúc:
   6. P&L QUERIES         - get_cepc_data, get_glpct_data (cho ZRFV0002)
   7. EXPENSES QUERIES    - get_t011_info, get_skat_data (cho ZRFV0003)
   8. PRINT DOC QUERIES   - get_bkpf/bseg/t003t/kna1/lfa1/anla_data (cho ZRFV0004)
+  9. BANKROLL QUERIES    - get_bsis_data, get_skb1_data (cho ZRFV0005)
+ 10. FIXED ASSET QUERIES - get_anla_full_data, get_anlb/anlc/anlp/anlv/anlbzw_data,
+                            get_t087t_data, get_t093b_currency, get_lfa1_adrnr,
+                            get_adrc_name1 (cho ZRFV0007)
+ 11. EXPENSE DETAIL QUERIES - get_onrks_data, get_cosp_data, get_coss_data,
+                            get_cskt_data, get_ska1_bilkt (cho ZRFV0010)
+ 12. EXPENSE DETAIL PCA   - get_glpct_pca_data, get_cepct_data (cho ZRFV0011)
+ 13. PC INCREASE/DECREASE - get_tka02_kokrs, load_profit_center_hierarchy,
+                            get_glpct_full_data, get_cepc_for_groups,
+                            get_set_all_descriptions (cho ZRFV0012)
 
 Dùng RFC_READ_TABLE standard - hoạt động giống nhau ECC6 + S/4HANA.
 =============================================================================
@@ -310,6 +320,11 @@ GLT0_AMOUNT_FIELDS = [
     'HSL01', 'HSL02', 'HSL03', 'HSL04', 'HSL05', 'HSL06',
     'HSL07', 'HSL08', 'HSL09', 'HSL10', 'HSL11', 'HSL12',
     'HSL13', 'HSL14', 'HSL15', 'HSL16',
+    # Transaction Currency fields (cho ZFV0005 - balance fwd in TC)
+    'TSLVT',
+    'TSL01', 'TSL02', 'TSL03', 'TSL04', 'TSL05', 'TSL06',
+    'TSL07', 'TSL08', 'TSL09', 'TSL10', 'TSL11', 'TSL12',
+    'TSL13', 'TSL14', 'TSL15', 'TSL16',
 ]
 GLT0_FIELDS = GLT0_KEY_FIELDS + GLT0_AMOUNT_FIELDS
 
@@ -357,6 +372,17 @@ LFA1_FIELDS = ['LIFNR', 'ADRNR']
 
 # ANLA - Asset Master (cho ZRFV0004 - lay TXT50)
 ANLA_FIELDS = ['BUKRS', 'ANLN1', 'ANLN2', 'TXT50']
+
+# BSIS - Accounting: Secondary Index for G/L Accounts (cho ZRFV0005)
+# Dung de query open items theo BUKRS + HKONT + BUDAT range
+BSIS_FIELDS = [
+    'BUKRS', 'HKONT', 'GJAHR', 'BELNR', 'BUZEI',
+    'BUDAT', 'WAERS', 'SHKZG', 'XNEGP',
+    'WRBTR', 'DMBTR',
+]
+
+# SKB1 - G/L Account Master (Company Code) - cho ZRFV0005 lay account currency
+SKB1_FIELDS = ['BUKRS', 'SAKNR', 'WAERS']
 
 
 # =============================================================================
@@ -1274,3 +1300,2017 @@ def get_anla_data(
                 result[key] = txt
     
     return result
+
+
+# =============================================================================
+# 9. BANKROLL STATUS QUERIES (cho ZRFV0005 - Bankroll Status Daily Report)
+# =============================================================================
+#
+# Cac queries:
+#   - get_bsis_data()    - BSIS (Open Items by G/L Account) voi BUDAT range
+#   - get_skb1_data()    - SKB1 (G/L Account in Company Code - lay account currency)
+#
+# =============================================================================
+
+
+def get_bsis_data(
+    sap: SAPClient,
+    bukrs_list: list[str],
+    hkont_patterns: list[tuple[str, str]] | None = None,
+    hkont_list: list[str] | None = None,
+    budat_from: str = '',
+    budat_to: str = '',
+) -> list[dict]:
+    """
+    Lay BSIS open items cho list company codes + filter HKONT + BUDAT range.
+    
+    Tuong duong ABAP ZRFV0005:
+        SELECT * FROM BSIS
+        WHERE BUKRS IN SO_BUKRS
+        AND   HKONT IN PA-HKONT  (CP patterns hoac eq accounts)
+        AND   BUDAT >= P_MONBG
+        AND   BUDAT <= PM_KEYDT.
+    
+    Args:
+        sap: SAPClient instance
+        bukrs_list: List of Company Codes
+        hkont_patterns: List of (prefix, mode) tuples for LIKE patterns
+                        vd: [('1111', 'CP'), ('1112', 'CP'), ('1113', 'CP')]
+                        → WHERE HKONT LIKE '1111%' OR HKONT LIKE '1112%' OR HKONT LIKE '1113%'
+        hkont_list: List of exact accounts (alternative to patterns)
+        budat_from: Posting Date from (YYYYMMDD)
+        budat_to: Posting Date to (YYYYMMDD)
+    
+    Returns:
+        List[dict] voi BSIS_FIELDS, WRBTR/DMBTR da parse Decimal.
+    """
+    if not bukrs_list:
+        return []
+    
+    builder = WhereConditionBuilder()
+    
+    base_conditions = [
+        builder.eq('BUKRS', bukrs_list),
+    ]
+    
+    # BUDAT range filter
+    if budat_from:
+        base_conditions.append(builder.compare('BUDAT', '>=', budat_from))
+    if budat_to:
+        base_conditions.append(builder.compare('BUDAT', '<=', budat_to))
+    
+    all_rows = []
+    
+    if hkont_patterns:
+        # Query rieng cho moi pattern (vd '1111%') de tranh WHERE clause qua dai
+        for pattern, mode in hkont_patterns:
+            # Mode 'CP' (contains pattern) → use LIKE
+            if mode == 'CP':
+                pattern_sql = pattern + '%' if not pattern.endswith('%') else pattern
+                pattern_cond = builder.compare('HKONT', 'LIKE', pattern_sql)
+                conditions = base_conditions + [pattern_cond]
+                where = builder.merge(conditions)
+                rows = sap.read_table('BSIS', BSIS_FIELDS, where=where)
+                all_rows.extend(rows)
+            else:  # 'EQ' - exact match
+                cond = builder.eq('HKONT', [pattern])
+                conditions = base_conditions + [cond]
+                where = builder.merge(conditions)
+                rows = sap.read_table('BSIS', BSIS_FIELDS, where=where)
+                all_rows.extend(rows)
+    elif hkont_list:
+        # Batch eq match
+        BATCH_HKONT = 30
+        for i in range(0, len(hkont_list), BATCH_HKONT):
+            batch = hkont_list[i:i + BATCH_HKONT]
+            conditions = base_conditions + [builder.eq('HKONT', batch)]
+            where = builder.merge(conditions)
+            rows = sap.read_table('BSIS', BSIS_FIELDS, where=where)
+            all_rows.extend(rows)
+    else:
+        # No HKONT filter
+        where = builder.merge(base_conditions)
+        all_rows = sap.read_table('BSIS', BSIS_FIELDS, where=where)
+    
+    # Dedupe (vi cac patterns co the chong nhau)
+    seen = set()
+    deduped = []
+    for r in all_rows:
+        key = (r.get('BUKRS', ''), r.get('BELNR', ''),
+               r.get('GJAHR', ''), r.get('BUZEI', ''))
+        if key not in seen:
+            seen.add(key)
+            deduped.append(r)
+    
+    # Parse amounts
+    for row in deduped:
+        row['WRBTR'] = _parse_decimal(row.get('WRBTR', ''))
+        row['DMBTR'] = _parse_decimal(row.get('DMBTR', ''))
+    
+    log.info(
+        f"BSIS loaded {len(deduped)} rows "
+        f"(from {len(all_rows)} raw, {len(hkont_patterns or [])} patterns)"
+    )
+    return deduped
+
+
+def get_skb1_data(
+    sap: SAPClient,
+    bukrs: str,
+    accounts: list[str],
+) -> dict[str, str]:
+    """
+    Lay account currency (WAERS) cho list accounts trong 1 Company Code.
+    
+    Tuong duong ABAP:
+        SELECT SINGLE WAERS FROM SKB1
+        WHERE BUKRS = bsis-bukrs AND SAKNR = bsis-hkont.
+    
+    Args:
+        sap: SAPClient instance
+        bukrs: Company Code
+        accounts: List G/L Account numbers
+    
+    Returns:
+        dict {saknr: waers}
+    """
+    if not accounts:
+        return {}
+    
+    accounts = list(set(accounts))  # dedupe
+    builder = WhereConditionBuilder()
+    
+    BATCH = 30
+    all_rows = []
+    for i in range(0, len(accounts), BATCH):
+        batch = accounts[i:i + BATCH]
+        conditions = [
+            builder.eq('BUKRS', [bukrs]),
+            builder.eq('SAKNR', batch),
+        ]
+        where = builder.merge(conditions)
+        rows = sap.read_table('SKB1', SKB1_FIELDS, where=where)
+        all_rows.extend(rows)
+    
+    result = {}
+    for r in all_rows:
+        saknr = r.get('SAKNR', '').strip()
+        waers = r.get('WAERS', '').strip()
+        if saknr:
+            result[saknr] = waers
+    
+    return result
+
+
+# =============================================================================
+# 10. FIXED ASSET QUERIES (cho ZRFV0007 - Fixed Asset Depreciation List)
+# =============================================================================
+#
+# Cac queries:
+#   - get_anla_full_data()   - ANLA full fields (19 cols cho asset detail)
+#   - get_anlb_data()        - ANLB (Depreciation terms)
+#   - get_anlc_data()        - ANLC (Asset values - acquisition + book value)
+#   - get_anlp_data()        - ANLP (Periodic depreciation values - monthly)
+#   - get_anlv_data()        - ANLV (Time-dependent allocation - insurance type)
+#   - get_anlbzw_data()      - ANLBZW (Asset-specific base values - PCV base %)
+#   - get_t087t_data()       - T087T (Evaluation group text)
+#   - get_t093b_currency()   - T093B (Currency per depreciation area)
+#   - get_lfa1_adrnr()       - LFA1 (Vendor → ADRNR) - returns dict
+#   - get_adrc_name1()       - ADRC (Address → NAME1) - returns dict
+#
+# Note: 
+#   Section 8 da co ANLA_FIELDS (4 fields - chi TXT50) va LFA1_FIELDS.
+#   Section 10 dung tên rieng ANLA_FULL_FIELDS de tranh conflict.
+# =============================================================================
+
+
+# ANLA - Asset master (full fields cho ZFV0007)
+# 
+# NOTE: SAP S/4HANA va ECC khac nhau ve ANLA fields:
+#   - Field LIEFE (vendor free text): co the khong ton tai trong S/4HANA
+#   - Field ADATU: thuong nam o ANLZ (time-dependent) chu khong phai ANLA
+#   - Field XSTIL, XAFABCH: optional - tuy enhancement pack
+#   - Field STORT, RAUMN, KOSTL: trong S/4HANA co the moved sang ANLZ
+#
+# → Chi giu MINIMUM SAFE FIELDS de tranh FIELD_NOT_VALID error.
+#   Cac fields khac (STORT, RAUMN, KOSTL, ORD41, ORD43, ADATU) load tu ANLZ neu can.
+ANLA_FULL_FIELDS = [
+    'BUKRS',    # Company Code
+    'ANLN1',    # Main Asset Number
+    'ANLN2',    # Asset Sub-number
+    'ANLKL',    # Asset Class
+    'TXT50',    # Asset description
+    'TXA50',    # Description 2
+    'AKTIV',    # Asset capitalization date
+    'LIFNR',    # Vendor
+    'MENGE',    # Quantity
+    'MEINS',    # Unit
+]
+
+# ANLA - Optional fields (probe one by one neu can - co the khong ton tai)
+# 
+# Based on user system probe results (V010 - Panasonic Vietnam):
+#   Available: LIEFE, ORD41, ORD43, XAFABCH
+#   NOT available in ANLA: STORT, RAUMN, KOSTL, XSTIL, ADATU
+#   (Cac field nay co the o ANLZ - time-dependent allocation table)
+# 
+# Giu list nay de support cac system khac, code se auto probe + skip neu missing.
+ANLA_OPTIONAL_FIELDS = [
+    'LIEFE',    # Supplier name (free text) - co the khong co
+    'STORT',    # Location (V010: not in ANLA)
+    'RAUMN',    # Room (V010: not in ANLA)
+    'KOSTL',    # Cost Center (V010: not in ANLA, co the o ANLZ)
+    'ORD41',    # Evaluation group 1
+    'ORD43',    # Evaluation group 3
+    'XSTIL',    # Asset shutdown (V010: not in ANLA)
+    'XAFABCH',  # Asset acquired used
+    'ADATU',    # Date for beginning of validity (V010: not in ANLA, thuong o ANLZ)
+    # Fields de filter assets deactivated/deleted (giong SAP ABAP CHECK):
+    'DEAKT',    # Deactivation date (asset retired)
+    'XLOEV',    # Deletion flag (asset marked for deletion)
+]
+
+# ANLZ - Time-dependent asset allocation (KOSTL, STORT, RAUMN, ORD41, ORD43...)
+# Trong V010 system, cac fields location/cost center nam o day chu khong phai ANLA
+ANLZ_FIELDS = [
+    'BUKRS',
+    'ANLN1',
+    'ANLN2',
+    'BDATU',    # Valid to date (filter latest)
+    'KOSTL',    # Cost Center
+    'STORT',    # Location
+    'RAUMN',    # Room
+]
+
+# ANLZ - Optional fields (probe pattern)
+ANLZ_OPTIONAL_FIELDS = [
+    'ORD41',
+    'ORD43',
+    'GSBER',    # Business area
+]
+
+# ANLB - Depreciation terms
+ANLB_FIELDS = [
+    'BUKRS',
+    'ANLN1',
+    'ANLN2',
+    'AFABE',    # Depreciation area
+    'NDJAR',    # Useful life in years
+    'NDPER',    # Useful life in periods
+    'AFASL',    # Depreciation key
+    'BDATU',    # Valid to date (de filter latest record)
+]
+
+# ANLC - Asset values (current year)
+ANLC_FIELDS = [
+    'BUKRS',
+    'ANLN1',
+    'ANLN2',
+    'AFABE',
+    'GJAHR',    # Fiscal year
+    'KANSW',    # Cumulative acquisition value (book)
+    'ANSWL',    # Asset acquisition value
+    'KNAFA',    # Cumulative ordinary depreciation
+    'NAFAG',    # Ordinary depreciation posted this year
+]
+
+# ANLP - Periodic values (monthly)
+ANLP_FIELDS = [
+    'BUKRS',
+    'ANLN1',
+    'ANLN2',
+    'AFBNR',    # Depreciation calculation number ('01')
+    'GJAHR',    # Fiscal year
+    'PERAF',    # Period
+    'AFABER',   # Depreciation area
+    'NAFAZ',    # Periodic depreciation amount
+]
+
+# ANLV - Time-dependent asset allocation
+ANLV_FIELDS = [
+    'BUKRS',
+    'ANLN1',
+    'ANLN2',
+    'VSART',    # Asset insurance type
+    'BDATU',    # Valid to (filter latest)
+]
+
+# ANLBZW - Asset-specific base values
+ANLBZW_FIELDS = [
+    'BUKRS',
+    'ANLN1',
+    'ANLN2',
+    'AFABE',     # Depreciation area
+    'BGJAHR',    # Valid to fiscal year ('9999')
+    'BDATU',     # Valid to date (for picking latest)
+    'BZWERTART', # Base value type (01, 02, ...)
+    'BZWPRZ',    # Base value percentage
+    'BZWBETR',   # Base value amount (actual dep base $ - dung truc tiep)
+]
+
+# T087T - Evaluation group text
+T087T_FIELDS = [
+    'SPRAS',    # Language
+    'ORDNR',    # Evaluation group number
+    'ORD4X',    # Evaluation group key
+    'ORDTX',    # Short text
+]
+
+# T093B - Depreciation area currency
+T093B_FIELDS = [
+    'BUKRS',
+    'AFABE',    # Depreciation area
+    'WAERS',    # Currency
+]
+
+
+def _select_options_to_where(builder, field: str, options: list[tuple]) -> list[dict]:
+    """
+    Helper: convert SELECT-OPTIONS list (sign, opt, low, high) thanh WHERE.
+    
+    Args:
+        builder: WhereConditionBuilder
+        field: field name
+        options: list of (sign, opt, low, high) tuples
+                 sign='I' (include), opt='EQ','BT','GE','LE'
+    
+    Returns: list of WHERE conditions
+    """
+    if not options:
+        return []
+    
+    # Simple version: chi support 1 option, single value/range
+    sign, opt, low, high = options[0]
+    
+    if opt == 'BT':
+        return [
+            {'TEXT': f"( {field} >= '{low}'"},
+            {'TEXT': f" AND {field} <= '{high}' )"},
+        ]
+    elif opt == 'GE':
+        return builder.compare(field, '>=', low)
+    elif opt == 'LE':
+        return builder.compare(field, '<=', high or low)
+    else:  # EQ
+        return builder.eq(field, [low])
+
+
+def get_anla_full_data(
+    sap: SAPClient,
+    bukrs_list: list[str],
+    anln1_options: list[tuple] | None = None,
+    anln2_options: list[tuple] | None = None,
+    aktiv_from: str | None = None,
+    aktiv_to: str | None = None,
+    anlkl_options: list[tuple] | None = None,
+    lifnr_options: list[tuple] | None = None,
+    kostl_options: list[tuple] | None = None,
+    stort_options: list[tuple] | None = None,
+    adatu_from: str | None = None,
+    adatu_to: str | None = None,
+) -> list[dict]:
+    """
+    Query ANLA fields (cho ZFV0007).
+    
+    Khac voi get_anla_data() trong Section 8 (chi lay TXT50 cho ZRFV0004),
+    ham nay lay nhieu fields hon cho asset detail report.
+    
+    Strategy: 
+      1. Load CORE fields (chac chan co) bang ANLA_FULL_FIELDS
+      2. Probe tung OPTIONAL field - skip neu SAP tra ve FIELD_NOT_VALID
+    
+    Returns list of dict, each row la 1 asset.
+    """
+    builder = WhereConditionBuilder()
+    conditions = [builder.eq('BUKRS', bukrs_list)]
+    
+    if anln1_options:
+        conditions.append(_select_options_to_where(builder, 'ANLN1', anln1_options))
+    if anln2_options:
+        conditions.append(_select_options_to_where(builder, 'ANLN2', anln2_options))
+    if anlkl_options:
+        conditions.append(_select_options_to_where(builder, 'ANLKL', anlkl_options))
+    if lifnr_options:
+        conditions.append(_select_options_to_where(builder, 'LIFNR', lifnr_options))
+    
+    # NOTE: kostl_options, stort_options khong dung trong WHERE 
+    # vi KOSTL/STORT co the la optional fields - filter Python-side sau
+    
+    if aktiv_from:
+        conditions.append(builder.compare('AKTIV', '>=', aktiv_from))
+    if aktiv_to:
+        conditions.append(builder.compare('AKTIV', '<=', aktiv_to))
+    
+    # NOTE: adatu range cung filter Python-side vi ADATU optional
+    
+    # Filter cleanup empty conditions
+    conditions = [c for c in conditions if c]
+    where = builder.merge(conditions)
+    
+    # Step 1: Load CORE fields (safe)
+    rows = sap.read_table('ANLA', ANLA_FULL_FIELDS, where=where)
+    log.info(f"ANLA core fields loaded: {len(rows)} assets")
+    
+    if not rows:
+        return rows
+    
+    # Step 2: Probe optional fields - thu 1 lan voi tat ca, neu fail thi thu tung field
+    # Index rows theo (ANLN1, ANLN2) de merge sau
+    row_index = {}
+    for r in rows:
+        key = (r.get('ANLN1', '').strip(), r.get('ANLN2', '').strip())
+        row_index[key] = r
+        # Set default value cho cac optional fields (empty)
+        for opt_field in ANLA_OPTIONAL_FIELDS:
+            r.setdefault(opt_field, '')
+    
+    # Thu load tat ca optional fields cung luc - performance tot nhat
+    try:
+        opt_fields_with_key = ['ANLN1', 'ANLN2'] + ANLA_OPTIONAL_FIELDS
+        opt_rows = sap.read_table('ANLA', opt_fields_with_key, where=where)
+        # Merge vao rows chinh
+        for opt_r in opt_rows:
+            key = (opt_r.get('ANLN1', '').strip(), opt_r.get('ANLN2', '').strip())
+            if key in row_index:
+                target = row_index[key]
+                for fld in ANLA_OPTIONAL_FIELDS:
+                    if opt_r.get(fld, ''):
+                        target[fld] = opt_r[fld]
+        log.info(f"ANLA optional fields loaded together: {ANLA_OPTIONAL_FIELDS}")
+    except Exception as e:
+        log.warning(f"ANLA optional fields batch failed: {str(e)[:100]} - probing one-by-one")
+        # Thu tung field rieng le
+        for opt_field in ANLA_OPTIONAL_FIELDS:
+            try:
+                opt_rows = sap.read_table('ANLA', ['ANLN1', 'ANLN2', opt_field], where=where)
+                for opt_r in opt_rows:
+                    key = (opt_r.get('ANLN1', '').strip(), opt_r.get('ANLN2', '').strip())
+                    if key in row_index and opt_r.get(opt_field, ''):
+                        row_index[key][opt_field] = opt_r[opt_field]
+                log.info(f"  ANLA optional field OK: {opt_field}")
+            except Exception as e2:
+                log.warning(f"  ANLA field NOT AVAILABLE in this system: {opt_field}")
+    
+    # Step 3: Python-side filter cho fields KHONG dung trong WHERE
+    def _matches_options(value: str, options: list[tuple] | None) -> bool:
+        """Check if value matches SELECT-OPTIONS list."""
+        if not options:
+            return True
+        for sign, opt, low, high in options:
+            if opt == 'BT':
+                if low <= value <= high:
+                    return True
+            elif opt == 'GE':
+                if value >= low:
+                    return True
+            elif opt == 'LE':
+                if value <= (high or low):
+                    return True
+            else:  # EQ
+                if value == low:
+                    return True
+        return False
+    
+    filtered_rows = []
+    for r in rows:
+        # kostl filter
+        if kostl_options and not _matches_options(r.get('KOSTL', '').strip(), kostl_options):
+            continue
+        # stort filter
+        if stort_options and not _matches_options(r.get('STORT', '').strip(), stort_options):
+            continue
+        # adatu range filter
+        adatu = r.get('ADATU', '').strip()
+        if adatu_from and adatu and adatu < adatu_from:
+            continue
+        if adatu_to and adatu and adatu > adatu_to:
+            continue
+        filtered_rows.append(r)
+    
+    log.info(f"ANLA after Python filters: {len(filtered_rows)} assets")
+    return filtered_rows
+
+
+def get_anlz_data(
+    sap: SAPClient,
+    bukrs: str,
+) -> dict[tuple, dict]:
+    """
+    Query ANLZ - time-dependent asset allocation.
+    
+    Trong nhieu SAP system (especially S/4HANA), cac fields nhu KOSTL, STORT, RAUMN
+    nam o ANLZ chu khong phai ANLA. ANLZ co thoi gian hieu luc (BDATU).
+    
+    Returns dict keyed by (ANLN1, ANLN2) → record (with latest BDATU).
+    
+    Note: Probe optional fields (ORD41, ORD43, GSBER) - skip neu missing.
+    Return empty dict neu ANLZ table khong ton tai.
+    """
+    try:
+        builder = WhereConditionBuilder()
+        where = builder.eq('BUKRS', [bukrs])
+        rows = sap.read_table('ANLZ', ANLZ_FIELDS, where=where)
+        log.info(f"ANLZ core fields loaded: {len(rows)} records")
+    except Exception as e:
+        log.warning(
+            f"ANLZ table not available: {str(e)[:120]}. "
+            f"Cost Center / Location se bo trong."
+        )
+        return {}
+    
+    if not rows:
+        return {}
+    
+    # Index by (ANLN1, ANLN2) - keep latest BDATU
+    by_key = {}
+    for r in rows:
+        anln1 = r.get('ANLN1', '').strip()
+        anln2 = r.get('ANLN2', '').strip()
+        bdatu = r.get('BDATU', '')
+        if not anln1:
+            continue
+        # Default optional fields
+        for opt_field in ANLZ_OPTIONAL_FIELDS:
+            r.setdefault(opt_field, '')
+        key = (anln1, anln2)
+        existing = by_key.get(key)
+        if existing is None or bdatu > existing.get('BDATU', ''):
+            by_key[key] = r
+    
+    # Try to load optional fields cung luc
+    try:
+        opt_fields_with_key = ['ANLN1', 'ANLN2', 'BDATU'] + ANLZ_OPTIONAL_FIELDS
+        builder = WhereConditionBuilder()
+        where = builder.eq('BUKRS', [bukrs])
+        opt_rows = sap.read_table('ANLZ', opt_fields_with_key, where=where)
+        # Merge into by_key - chi merge cho record latest BDATU
+        opt_index = {}
+        for r in opt_rows:
+            anln1 = r.get('ANLN1', '').strip()
+            anln2 = r.get('ANLN2', '').strip()
+            bdatu = r.get('BDATU', '')
+            if not anln1:
+                continue
+            key = (anln1, anln2)
+            existing = opt_index.get(key)
+            if existing is None or bdatu > existing.get('BDATU', ''):
+                opt_index[key] = r
+        # Merge
+        for key, target in by_key.items():
+            opt_r = opt_index.get(key)
+            if opt_r:
+                for fld in ANLZ_OPTIONAL_FIELDS:
+                    if opt_r.get(fld, ''):
+                        target[fld] = opt_r[fld]
+        log.info(f"ANLZ optional fields loaded: {ANLZ_OPTIONAL_FIELDS}")
+    except Exception as e:
+        log.warning(f"ANLZ optional fields not available: {str(e)[:80]}")
+    
+    log.info(f"ANLZ final loaded: {len(by_key)} records")
+    return by_key
+
+
+def get_anlb_data(
+    sap: SAPClient,
+    bukrs: str,
+    afabe_list: list[str],
+) -> dict[tuple, dict]:
+    """
+    Query ANLB - depreciation terms cho 2+ areas.
+    
+    Returns dict keyed by (ANLN1, ANLN2, AFABE).
+    Lay record co BDATU lon nhat (= record hieu luc moi nhat).
+    """
+    builder = WhereConditionBuilder()
+    conditions = [
+        builder.eq('BUKRS', [bukrs]),
+        builder.eq('AFABE', afabe_list),
+    ]
+    where = builder.merge(conditions)
+    rows = sap.read_table('ANLB', ANLB_FIELDS, where=where)
+    
+    # Filter latest record per (ANLN1, ANLN2, AFABE) - lay BDATU max
+    by_key = {}
+    for r in rows:
+        anln1 = r.get('ANLN1', '').strip()
+        anln2 = r.get('ANLN2', '').strip()
+        afabe = r.get('AFABE', '').strip()
+        bdatu = r.get('BDATU', '')
+        if not anln1:
+            continue
+        key = (anln1, anln2, afabe)
+        existing = by_key.get(key)
+        if existing is None or bdatu > existing.get('BDATU', ''):
+            by_key[key] = r
+    
+    log.info(f"ANLB loaded: {len(by_key)} records (areas={afabe_list})")
+    return by_key
+
+
+def get_anlc_data(
+    sap: SAPClient,
+    bukrs: str,
+    gjahr: str,
+    afabe_list: list[str],
+) -> dict[tuple, dict]:
+    """
+    Query ANLC - asset values for given fiscal year.
+    
+    Returns dict keyed by (ANLN1, ANLN2, AFABE).
+    Amount fields da parse Decimal.
+    """
+    builder = WhereConditionBuilder()
+    conditions = [
+        builder.eq('BUKRS', [bukrs]),
+        builder.eq('GJAHR', [gjahr]),
+        builder.eq('AFABE', afabe_list),
+    ]
+    where = builder.merge(conditions)
+    rows = sap.read_table('ANLC', ANLC_FIELDS, where=where)
+    
+    # Parse amounts to Decimal
+    amount_fields = ['KANSW', 'ANSWL', 'KNAFA', 'NAFAG']
+    for r in rows:
+        for f in amount_fields:
+            r[f] = _parse_decimal(r.get(f, ''))
+    
+    by_key = {}
+    for r in rows:
+        anln1 = r.get('ANLN1', '').strip()
+        anln2 = r.get('ANLN2', '').strip()
+        afabe = r.get('AFABE', '').strip()
+        if not anln1:
+            continue
+        by_key[(anln1, anln2, afabe)] = r
+    log.info(f"ANLC loaded: {len(by_key)} records (gjahr={gjahr})")
+    return by_key
+
+
+def get_anlp_data(
+    sap: SAPClient,
+    bukrs: str,
+    gjahr: str,
+    period: str,
+    afaber_list: list[str],
+    afbnr: str = '01',
+) -> dict[tuple, dict]:
+    """
+    Query ANLP - periodic depreciation values (monthly).
+    
+    Returns dict keyed by (ANLN1, ANLN2, AFABER, PERAF) → record.
+    
+    IMPORTANT: Loads ALL periods 1..current_period (not just current period).
+    Caller can sum NAFAZ across periods for YTD calculation.
+    
+    Filter: GJAHR + PERAF in [001..current_period] + AFBNR (default '01').
+    """
+    try:
+        period_int = int(period)
+        # Build period range: 001, 002, ..., NNN
+        period_list = [str(p).zfill(3) for p in range(1, period_int + 1)]
+        
+        builder = WhereConditionBuilder()
+        conditions = [
+            builder.eq('BUKRS', [bukrs]),
+            builder.eq('GJAHR', [gjahr]),
+            builder.eq('PERAF', period_list),
+            builder.eq('AFBNR', [afbnr]),
+            builder.eq('AFABER', afaber_list),
+        ]
+        where = builder.merge(conditions)
+        rows = sap.read_table('ANLP', ANLP_FIELDS, where=where)
+    except Exception as e:
+        log.warning(
+            f"ANLP query failed: {str(e)[:120]}. "
+            f"YTD depreciation se khong tinh duoc tu ANLP."
+        )
+        return {}
+    
+    # Parse NAFAZ
+    for r in rows:
+        r['NAFAZ'] = _parse_decimal(r.get('NAFAZ', ''))
+    
+    # Key includes PERAF de phan biet cac period khac nhau
+    by_key = {}
+    for r in rows:
+        anln1 = r.get('ANLN1', '').strip()
+        anln2 = r.get('ANLN2', '').strip()
+        afaber = r.get('AFABER', '').strip()
+        peraf = r.get('PERAF', '').strip()
+        if not anln1:
+            continue
+        by_key[(anln1, anln2, afaber, peraf)] = r
+    log.info(f"ANLP loaded: {len(by_key)} records (periods 001..{period.zfill(3)})")
+    return by_key
+
+
+def get_anlv_data(
+    sap: SAPClient,
+    bukrs: str,
+) -> dict[tuple, dict]:
+    """
+    Query ANLV - time-dependent allocation (cho insurance type).
+    
+    Returns dict keyed by (ANLN1, ANLN2) → record (latest BDATU).
+    
+    Note: ANLV co the khong ton tai (S/4HANA, older ECC versions).
+    Return empty dict neu fail - VSART (insurance type) se bo trong.
+    """
+    try:
+        builder = WhereConditionBuilder()
+        where = builder.eq('BUKRS', [bukrs])
+        rows = sap.read_table('ANLV', ANLV_FIELDS, where=where)
+    except Exception as e:
+        log.warning(
+            f"ANLV table not available in this system: {str(e)[:120]}. "
+            f"Insurance type (VSART) se bo trong."
+        )
+        return {}
+    
+    by_key = {}
+    for r in rows:
+        anln1 = r.get('ANLN1', '').strip()
+        anln2 = r.get('ANLN2', '').strip()
+        bdatu = r.get('BDATU', '')
+        if not anln1:
+            continue
+        key = (anln1, anln2)
+        existing = by_key.get(key)
+        if existing is None or bdatu > existing.get('BDATU', ''):
+            by_key[key] = r
+    log.info(f"ANLV loaded: {len(by_key)} records")
+    return by_key
+
+
+def get_anlbzw_data(
+    sap: SAPClient,
+    bukrs: str,
+    afabe: str,
+    bgjahr: str = '9999',
+) -> dict[tuple, dict]:
+    """
+    Query ANLBZW - asset-specific base values (PCV depreciation base %).
+    
+    Returns dict keyed by (ANLN1, ANLN2) → record (with BZWPRZ as Decimal).
+    
+    Notes ve V010 system:
+    - V010 chi support fields: BUKRS, ANLN1, ANLN2, AFABE, BGJAHR, BZWPRZ
+    - BDATU, BZWERTART, BZWBETR khong available (FIELD_NOT_VALID)
+    - SELECT SINGLE per asset (chi 1 record per asset/area/year combo)
+    
+    KNOWN LIMITATION - BZWPRZ RFC truncation:
+    BZWPRZ field type DEC(15,13). RFC_READ_TABLE truncates to 15 char width,
+    causing integer part to be replaced with '*' overflow marker.
+    Verified via SE16N:
+      SE16N: BZWPRZ = '32.1958525345622' (16 chars, full value)
+      RFC:   '*.1958525345622' (15 chars, '*' = integer overflow)
+    
+    Our parser strips '*' → returns '0.XXX' (decimal part only).
+    The actual integer part is LOST and cannot be recovered via RFC.
+    
+    Workaround in zfv0007.py: reconstruct integer part as floor(pcv_months×100/36)
+    which is correct for ~393 of 494 assets. The remaining ~80 assets have
+    custom BZWPRZ values that cannot be recovered without ABAP function help.
+    """
+    # STEP 1: Query keys (full structure, no truncation issues with CHAR fields)
+    key_fields = ['BUKRS', 'ANLN1', 'ANLN2', 'AFABE', 'BGJAHR']
+    try:
+        builder = WhereConditionBuilder()
+        conditions = [
+            builder.eq('BUKRS', [bukrs]),
+            builder.eq('AFABE', [afabe]),
+            builder.eq('BGJAHR', [bgjahr]),
+        ]
+        where = builder.merge(conditions)
+        key_rows = sap.read_table('ANLBZW', key_fields, where=where)
+    except Exception as e:
+        log.warning(f"ANLBZW key query failed: {str(e)[:120]}. PCV base value se de empty.")
+        return {}
+    
+    if not key_rows:
+        log.info("ANLBZW: no records found")
+        return {}
+    
+    # STEP 2: Query BZWPRZ alone with same WHERE.
+    # 
+    # KNOWN LIMITATION: RFC_READ_TABLE truncates DEC(15,13) field to 15 chars wide.
+    # For values >= 10, SAP fills integer part with '*' overflow marker.
+    # Verified via SE16N: real value '32.1958525345622' (16 chars)
+    # RFC returns:        '*.1958525345622' (15 chars, integer LOST)
+    # 
+    # Strategy used: 
+    #   1. Try BBP_RFC_READ_TABLE first (sometimes wider, but typically same)
+    #   2. Fallback to standard RFC_READ_TABLE  
+    #   3. zfv0007.py reconstructs integer part as floor(pcv_months*100/36)
+    #      This correctly recovers ~393/494 assets where SAP-stored BZWPRZ
+    #      matches the formula. Remaining ~80 assets have asset-specific
+    #      manual overrides that cannot be recovered via RFC.
+    bzwprz_rows = None
+    
+    if sap._conn is not None:
+        # Try BBP_RFC_READ_TABLE first (extended variant)
+        try:
+            field_list = [{'FIELDNAME': 'BZWPRZ'}]
+            result = sap._conn.call(
+                'BBP_RFC_READ_TABLE',
+                QUERY_TABLE='ANLBZW',
+                DELIMITER=sap.delimiter,
+                FIELDS=field_list,
+                OPTIONS=where or [],
+                ROWCOUNT=0,
+            )
+            data_rows = result.get('DATA', [])
+            bzwprz_rows = [{'BZWPRZ': r['WA'].strip()} for r in data_rows]
+        except Exception:
+            bzwprz_rows = None
+    
+    # Fallback to standard RFC_READ_TABLE
+    if bzwprz_rows is None:
+        try:
+            bzwprz_rows = sap.read_table('ANLBZW', ['BZWPRZ'], where=where)
+        except Exception as e:
+            log.warning(f"ANLBZW BZWPRZ query failed: {str(e)[:100]}")
+            bzwprz_rows = []
+    
+    # Sanity check
+    if len(bzwprz_rows) != len(key_rows):
+        log.warning(
+            f"ANLBZW step1/step2 mismatch: keys={len(key_rows)} vs bzwprz={len(bzwprz_rows)} - "
+            "se dung query don voi co truncation"
+        )
+        # Fallback - try single combined query
+        try:
+            all_fields = key_fields + ['BZWPRZ']
+            rows = sap.read_table('ANLBZW', all_fields, where=where)
+        except Exception as e:
+            log.warning(f"ANLBZW fallback query failed: {e}")
+            return {}
+    else:
+        # Merge: keys + bzwprz by row index
+        rows = []
+        for i, key_row in enumerate(key_rows):
+            merged = dict(key_row)
+            if i < len(bzwprz_rows):
+                merged['BZWPRZ'] = bzwprz_rows[i].get('BZWPRZ', '')
+            rows.append(merged)
+    
+    # Parse BZWPRZ as Decimal
+    for r in rows:
+        r['BZWPRZ'] = _parse_decimal(r.get('BZWPRZ', ''))
+    
+    # Build dict (V010 has 1 record per asset per AFABE/BGJAHR, no need to aggregate)
+    by_key = {}
+    for r in rows:
+        anln1 = r.get('ANLN1', '').strip()
+        anln2 = r.get('ANLN2', '').strip()
+        if not anln1:
+            continue
+        by_key[(anln1, anln2)] = {
+            'ANLN1': anln1,
+            'ANLN2': anln2,
+            'BZWPRZ': r.get('BZWPRZ', Decimal('0')),
+            'BZWBETR': Decimal('0'),  # Not available in V010
+            'record_count': 1,
+        }
+    
+    # ===== INTEGER PART RECOVERY VIA WHERE FILTER =====
+    # SAP RFC OPTIONS support comparison ops with proper ' and ' prefix.
+    # 
+    # FAST APPROACH: Do 100 batch queries (one per integer 0..99).
+    # Each query returns ALL assets with that exact integer part.
+    # Much faster than binary search per asset.
+    # 
+    # Note: BZWPRZ is DEC(15,13), max value 99.9999...
+    # Use BZWPRZ >= N and BZWPRZ < N+1 (avoid >= 100 due to BCD_FIELD_OVERFLOW)
+    truncated_keys_set = {k for k, v in by_key.items() if 0 < v['BZWPRZ'] < 1}
+    log.info(f"ANLBZW v4: {len(truncated_keys_set)} assets have truncated BZWPRZ (< 1), batch-recovering integers...")
+    
+    def _add_filter(base_where, filter_text):
+        result = list(base_where or [])
+        if result:
+            result.append({'TEXT': f' and ( {filter_text} )'})
+        else:
+            result.append({'TEXT': f'( {filter_text} )'})
+        return result
+    
+    if truncated_keys_set and sap._conn is not None:
+        recovered_count = 0
+        try:
+            # Test if comparison filter works
+            test_where = _add_filter(where, 'BZWPRZ < 1')
+            sap.read_table('ANLBZW', ['ANLN1'], where=test_where)
+            
+            # OPTIMIZATION: batch query per integer 0..99
+            # Each query: WHERE BZWPRZ >= N AND BZWPRZ < N+1
+            # All assets returned have integer part = N
+            for N in range(0, 100):
+                # Avoid >= 100 (BCD_FIELD_OVERFLOW for DEC(15,13))
+                if N == 99:
+                    range_filter = f'BZWPRZ >= 99 and BZWPRZ < 99.9999999999999'
+                elif N == 0:
+                    range_filter = 'BZWPRZ < 1'
+                else:
+                    range_filter = f'BZWPRZ >= {N} and BZWPRZ < {N + 1}'
+                
+                test_where = _add_filter(where, range_filter)
+                
+                try:
+                    range_rows = sap.read_table('ANLBZW', ['ANLN1', 'ANLN2'], where=test_where)
+                    if not range_rows:
+                        continue
+                    
+                    matched_in_truncated = 0
+                    for r in range_rows:
+                        k = (r.get('ANLN1', '').strip(), r.get('ANLN2', '').strip())
+                        if k in truncated_keys_set and k in by_key:
+                            # Reconstruct: integer N + decimal_part_from_RFC
+                            decimal_part = by_key[k]['BZWPRZ']
+                            by_key[k]['BZWPRZ'] = Decimal(N) + decimal_part
+                            recovered_count += 1
+                            matched_in_truncated += 1
+                    
+                    if matched_in_truncated > 0:
+                        log.info(f"  integer={N}: {matched_in_truncated} assets recovered")
+                except Exception as e:
+                    log.warning(f"  Range integer={N} failed: {str(e)[:80]}")
+                    continue
+            
+            log.info(f"ANLBZW: recovered integer part for {recovered_count}/{len(truncated_keys_set)} truncated assets")
+        
+        except Exception as e:
+            err = str(e)[:150]
+            log.warning(f"ANLBZW comparison filter test failed: {err}")
+            log.warning("Falling back to formula-based reconstruction in zfv0007.py")
+    
+    log.info(f"ANLBZW loaded: {len(by_key)} unique assets (afabe={afabe})")
+    return by_key
+
+
+def get_t087t_data(
+    sap: SAPClient,
+    ordnr: str,
+    spras: str = 'E',
+) -> dict[str, str]:
+    """
+    Query T087T - evaluation group short text.
+    
+    Returns dict keyed by ORD4X → ORDTX.
+    
+    Note: T087T co the dung tên field khac trong moi system.
+    Return empty dict neu fail.
+    """
+    try:
+        builder = WhereConditionBuilder()
+        conditions = [
+            builder.eq('SPRAS', [spras]),
+            builder.eq('ORDNR', [ordnr]),
+        ]
+        where = builder.merge(conditions)
+        rows = sap.read_table('T087T', T087T_FIELDS, where=where)
+    except Exception as e:
+        log.warning(
+            f"T087T table query failed: {str(e)[:120]}. "
+            f"Evaluation group text se bo trong."
+        )
+        return {}
+    
+    result = {}
+    for r in rows:
+        ord4x = r.get('ORD4X', '').strip()
+        ordtx = r.get('ORDTX', '').strip()
+        if ord4x:
+            result[ord4x] = ordtx
+    log.info(f"T087T loaded: {len(result)} evaluation group texts (ordnr={ordnr})")
+    return result
+
+
+def get_t093b_currency(
+    sap: SAPClient,
+    bukrs: str,
+    afabe_list: list[str],
+) -> dict[str, str]:
+    """
+    Query T093B - currency per depreciation area.
+    
+    Returns dict keyed by AFABE → WAERS.
+    """
+    builder = WhereConditionBuilder()
+    conditions = [
+        builder.eq('BUKRS', [bukrs]),
+        builder.eq('AFABE', afabe_list),
+    ]
+    where = builder.merge(conditions)
+    rows = sap.read_table('T093B', T093B_FIELDS, where=where)
+    
+    result = {}
+    for r in rows:
+        afabe = r.get('AFABE', '').strip()
+        waers = r.get('WAERS', '').strip()
+        if afabe:
+            result[afabe] = waers
+    log.info(f"T093B loaded: {len(result)} currencies (areas={afabe_list})")
+    return result
+
+
+def get_lfa1_adrnr(sap: SAPClient, lifnr_list: list[str]) -> dict[str, str]:
+    """
+    Query LFA1 - vendor master → get ADRNR (address number).
+    
+    Khac voi get_lfa1_data() trong Section 8 (return list), 
+    ham nay return dict {lifnr: adrnr} cho ZFV0007.
+    
+    Returns dict keyed by LIFNR → ADRNR.
+    """
+    if not lifnr_list:
+        return {}
+    
+    lifnr_list = list(set(lifnr_list))  # dedupe
+    builder = WhereConditionBuilder()
+    BATCH = 100
+    all_rows = []
+    for i in range(0, len(lifnr_list), BATCH):
+        batch = lifnr_list[i:i + BATCH]
+        where = builder.eq('LIFNR', batch)
+        rows = sap.read_table('LFA1', LFA1_FIELDS, where=where)
+        all_rows.extend(rows)
+    
+    result = {}
+    for r in all_rows:
+        lifnr = r.get('LIFNR', '').strip()
+        adrnr = r.get('ADRNR', '').strip()
+        if lifnr:
+            result[lifnr] = adrnr
+    log.info(f"LFA1 loaded: {len(result)} vendor -> ADRNR mappings")
+    return result
+
+
+def get_adrc_name1(sap: SAPClient, addrnumber_list: list[str]) -> dict[str, str]:
+    """
+    Query ADRC table - vendor/customer address names.
+    
+    Returns dict keyed by ADDRNUMBER → NAME1.
+    Lay record dau tien tim duoc (don't filter by DATE_FROM - de don gian).
+    """
+    if not addrnumber_list:
+        return {}
+    
+    addrnumber_list = list(set(addrnumber_list))  # dedupe
+    builder = WhereConditionBuilder()
+    BATCH = 100
+    all_rows = []
+    for i in range(0, len(addrnumber_list), BATCH):
+        batch = addrnumber_list[i:i + BATCH]
+        where = builder.eq('ADDRNUMBER', batch)
+        rows = sap.read_table('ADRC', ADRC_FIELDS, where=where)
+        all_rows.extend(rows)
+    
+    # Sort by DATE_FROM desc → lay record moi nhat (giong get_company_info)
+    all_rows.sort(key=lambda r: r.get('DATE_FROM', ''), reverse=True)
+    
+    result = {}
+    for r in all_rows:
+        addrnumber = r.get('ADDRNUMBER', '').strip()
+        name1 = r.get('NAME1', '').strip()
+        if addrnumber and name1 and addrnumber not in result:
+            result[addrnumber] = name1
+    log.info(f"ADRC loaded: {len(result)} address -> NAME1 mappings")
+    return result
+
+
+# =============================================================================
+# 11. EXPENSE DETAIL QUERIES (cho ZRFV0010 - Expense Detail List CCA)
+# =============================================================================
+#
+# Cac queries:
+#   - get_onrks_data()       - ONRKS (Object Number Index, Cost Center)
+#   - get_cosp_data()        - COSP (CO Object: Cost Totals External Postings)
+#   - get_coss_data()        - COSS (CO Object: Cost Totals Internal Postings)
+#   - get_cskt_data()        - CSKT (Cost Center Texts)
+#   - get_ska1_bilkt()       - SKA1 (Convert KSTAR -> BILKT Group Account)
+#
+# Tuong duong ABAP ZRFV0010 SELECT_DB_RTN -> SELECT_ONRKS/COSP/COSS/CSKT_RTN.
+# Trong V010 system: KOKRS = BUKRS = V010 (Panasonic convention).
+#
+# =============================================================================
+
+
+# ONRKS - Object Number Index, Cost Center
+ONRKS_FIELDS = ['OBJNR', 'KOSTL', 'KOKRS']
+
+# COSP - CO Object: Cost Totals for External Postings
+# Periods 1-12, KEY: LEDNR OBJNR GJAHR WRTTP VERSN KSTAR HRKFT VRGNG ...
+COSP_FIELDS_KEY = ['OBJNR', 'KSTAR', 'VRGNG']
+COSP_FIELDS_WKG = [f'WKG{p:03d}' for p in range(1, 13)]   # WKG001..WKG012
+COSP_FIELDS = COSP_FIELDS_KEY + COSP_FIELDS_WKG
+
+# COSS - CO Object: Cost Totals for Internal Postings (same structure)
+COSS_FIELDS_KEY = ['OBJNR', 'KSTAR', 'VRGNG']
+COSS_FIELDS_WKG = [f'WKG{p:03d}' for p in range(1, 13)]
+COSS_FIELDS = COSS_FIELDS_KEY + COSS_FIELDS_WKG
+
+# CSKT - Cost Center Texts (KEY: SPRAS KOKRS KOSTL DATBI)
+CSKT_FIELDS = ['SPRAS', 'KOKRS', 'KOSTL', 'DATBI', 'KTEXT']
+
+# SKA1 - G/L Account Master (Chart of Accounts) - de lay BILKT
+SKA1_FIELDS = ['KTOPL', 'SAKNR', 'BILKT']
+
+
+def get_onrks_data(
+    sap: SAPClient,
+    kokrs: str,
+    kostl_from: str = '',
+    kostl_to: str = '',
+) -> list[dict]:
+    """
+    Lay ONRKS (Object Number Index, Cost Center).
+    
+    Tuong duong ABAP SELECT_ONRKS_RTN trong ZRFV0010:
+        SELECT OBJNR KOSTL FROM ONRKS
+        WHERE KOKRS = PA-BUKRS  (V010: KOKRS=BUKRS)
+        AND   KOSTL IN PA-KOSTL.
+    
+    Args:
+        sap: SAPClient instance
+        kokrs: Controlling Area (= BUKRS trong V010)
+        kostl_from/to: Cost Center range (SELECT-OPTIONS semantics)
+    
+    Returns:
+        List[dict] voi OBJNR, KOSTL, KOKRS
+    """
+    builder = WhereConditionBuilder()
+    conditions = [builder.eq('KOKRS', [kokrs])]
+    
+    # KOSTL filter theo SELECT-OPTIONS semantics
+    if kostl_from and kostl_to:
+        if kostl_from == kostl_to:
+            conditions.append(builder.eq('KOSTL', [kostl_from]))
+        else:
+            conditions.append(builder.compare('KOSTL', '>=', kostl_from))
+            conditions.append(builder.compare('KOSTL', '<=', kostl_to))
+    elif kostl_from:
+        conditions.append(builder.eq('KOSTL', [kostl_from]))
+    elif kostl_to:
+        conditions.append(builder.eq('KOSTL', [kostl_to]))
+    
+    where = builder.merge(conditions)
+    rows = sap.read_table('ONRKS', ONRKS_FIELDS, where=where)
+    log.info(f"ONRKS loaded: {len(rows)} object-cost center mappings")
+    return rows
+
+
+def get_cosp_data(
+    sap: SAPClient,
+    objnr_list: list[str],
+    gjahr: str,
+    lednr: str = '00',
+    wrttp: str = '04',
+    versn: str = '000',
+    vrgng: str = 'COIN',
+) -> list[dict]:
+    """
+    Lay COSP (External Postings) cho list OBJNR + nam tai chinh.
+    
+    Tuong duong ABAP SELECT_COSP_RTN:
+        SELECT ... FROM COSP
+        FOR ALL ENTRIES IN ONRKS_TAB
+        WHERE OBJNR = ONRKS_TAB-OBJNR
+        AND   LEDNR = PA-LEDSP AND VERSN = PA-VERSP
+        AND   WRTTP = PA-WRTSP AND GJAHR = PA-GJAHR
+        AND   VRGNG = PA-VRGSP.
+    
+    Args:
+        sap: SAPClient instance
+        objnr_list: List Object Numbers (tu ONRKS)
+        gjahr: Fiscal Year (string format '2026')
+        lednr/wrttp/versn/vrgng: Filter parameters (defaults match PA-LEDSP etc.)
+    
+    Returns:
+        List[dict] voi OBJNR, KSTAR, VRGNG, WKG001..WKG012 da parse Decimal.
+    """
+    if not objnr_list:
+        return []
+    
+    builder = WhereConditionBuilder()
+    base_conditions = [
+        builder.eq('GJAHR', [gjahr]),
+        builder.eq('LEDNR', [lednr]),
+        builder.eq('WRTTP', [wrttp]),
+        builder.eq('VERSN', [versn]),
+        builder.eq('VRGNG', [vrgng]),
+    ]
+    
+    # Batch OBJNR (tranh OPTIONS overflow 512 chars)
+    BATCH_OBJNR = 30
+    all_rows = []
+    
+    if len(objnr_list) <= BATCH_OBJNR:
+        conditions = base_conditions + [builder.eq('OBJNR', objnr_list)]
+        where = builder.merge(conditions)
+        all_rows = sap.read_table('COSP', COSP_FIELDS, where=where)
+    else:
+        for i in range(0, len(objnr_list), BATCH_OBJNR):
+            batch = objnr_list[i:i + BATCH_OBJNR]
+            conditions = base_conditions + [builder.eq('OBJNR', batch)]
+            where = builder.merge(conditions)
+            chunk = sap.read_table('COSP', COSP_FIELDS, where=where)
+            all_rows.extend(chunk)
+        log.info(
+            f"COSP batched: {len(objnr_list)} OBJNRs in "
+            f"{(len(objnr_list) + BATCH_OBJNR - 1) // BATCH_OBJNR} batches, "
+            f"got {len(all_rows)} rows"
+        )
+    
+    # Parse WKG fields to Decimal
+    for row in all_rows:
+        for f in COSP_FIELDS_WKG:
+            row[f] = _parse_decimal(row.get(f, ''))
+    
+    return all_rows
+
+
+def get_coss_data(
+    sap: SAPClient,
+    objnr_list: list[str],
+    gjahr: str,
+    lednr: str = '00',
+    wrttp: str = '04',
+    versn: str = '000',
+    vrgng: str = 'RKIV',
+) -> list[dict]:
+    """
+    Lay COSS (Internal Postings) cho list OBJNR + nam tai chinh.
+    
+    Tuong duong ABAP SELECT_COSS_RTN (giong COSP nhung VRGNG='RKIV').
+    
+    Args:
+        Same as get_cosp_data() but default vrgng='RKIV'.
+    
+    Returns:
+        List[dict] voi OBJNR, KSTAR, VRGNG, WKG001..WKG012 da parse Decimal.
+    """
+    if not objnr_list:
+        return []
+    
+    builder = WhereConditionBuilder()
+    base_conditions = [
+        builder.eq('GJAHR', [gjahr]),
+        builder.eq('LEDNR', [lednr]),
+        builder.eq('WRTTP', [wrttp]),
+        builder.eq('VERSN', [versn]),
+        builder.eq('VRGNG', [vrgng]),
+    ]
+    
+    BATCH_OBJNR = 30
+    all_rows = []
+    
+    if len(objnr_list) <= BATCH_OBJNR:
+        conditions = base_conditions + [builder.eq('OBJNR', objnr_list)]
+        where = builder.merge(conditions)
+        all_rows = sap.read_table('COSS', COSS_FIELDS, where=where)
+    else:
+        for i in range(0, len(objnr_list), BATCH_OBJNR):
+            batch = objnr_list[i:i + BATCH_OBJNR]
+            conditions = base_conditions + [builder.eq('OBJNR', batch)]
+            where = builder.merge(conditions)
+            chunk = sap.read_table('COSS', COSS_FIELDS, where=where)
+            all_rows.extend(chunk)
+        log.info(
+            f"COSS batched: {len(objnr_list)} OBJNRs in "
+            f"{(len(objnr_list) + BATCH_OBJNR - 1) // BATCH_OBJNR} batches, "
+            f"got {len(all_rows)} rows"
+        )
+    
+    # Parse WKG fields to Decimal
+    for row in all_rows:
+        for f in COSS_FIELDS_WKG:
+            row[f] = _parse_decimal(row.get(f, ''))
+    
+    return all_rows
+
+
+def get_cskt_data(
+    sap: SAPClient,
+    kokrs: str,
+    kostl_list: list[str],
+    datbi_min: str = '',
+    spras: str = 'E',
+) -> list[dict]:
+    """
+    Lay Cost Center Texts (KTEXT).
+    
+    Tuong duong ABAP SELECT_CSKT_RTN:
+        SELECT ... FROM CSKT
+        WHERE SPRAS = SY-LANGU
+        AND   KOKRS = PA-BUKRS
+        AND   KOSTL = KOSTL_TAB-KOSTL
+        AND   DATBI >= WKG-DATUM.
+    
+    Args:
+        sap: SAPClient instance
+        kokrs: Controlling Area (= BUKRS in V010)
+        kostl_list: List Cost Centers
+        datbi_min: DATBI >= this date (YYYYMMDD)
+        spras: Language (default 'E')
+    
+    Returns:
+        List[dict] voi SPRAS, KOKRS, KOSTL, DATBI, KTEXT
+        Caller can sort + dedupe theo KOSTL (keep latest DATBI).
+    """
+    if not kostl_list:
+        return []
+    
+    builder = WhereConditionBuilder()
+    base_conditions = [
+        builder.eq('SPRAS', [spras]),
+        builder.eq('KOKRS', [kokrs]),
+    ]
+    if datbi_min:
+        base_conditions.append(builder.compare('DATBI', '>=', datbi_min))
+    
+    BATCH = 30
+    all_rows = []
+    
+    if len(kostl_list) <= BATCH:
+        conditions = base_conditions + [builder.eq('KOSTL', kostl_list)]
+        where = builder.merge(conditions)
+        all_rows = sap.read_table('CSKT', CSKT_FIELDS, where=where)
+    else:
+        for i in range(0, len(kostl_list), BATCH):
+            batch = kostl_list[i:i + BATCH]
+            conditions = base_conditions + [builder.eq('KOSTL', batch)]
+            where = builder.merge(conditions)
+            chunk = sap.read_table('CSKT', CSKT_FIELDS, where=where)
+            all_rows.extend(chunk)
+    
+    log.info(f"CSKT loaded: {len(all_rows)} cost center texts")
+    return all_rows
+
+
+def get_ska1_bilkt(
+    sap: SAPClient,
+    ktopl: str,
+    saknr_list: list[str],
+) -> dict[str, str]:
+    """
+    Lay BILKT (Group Account Number) tu SKA1 cho list KSTAR (= SAKNR).
+    
+    Tuong duong ABAP trong EDIT_DATA_RTN:
+        SELECT SINGLE BILKT FROM SKA1
+        WHERE KTOPL = PA-KTOPL
+        AND   SAKNR = CO_DATA_REC-KSTAR.
+    
+    Used to convert Company Account Number -> Group Account Number.
+    
+    Args:
+        sap: SAPClient instance
+        ktopl: Chart of Accounts (e.g. 'PCV')
+        saknr_list: List G/L Account numbers (= KSTAR from CO)
+    
+    Returns:
+        dict {saknr: bilkt}. Neu BILKT empty/blank thi caller giu SAKNR original.
+    """
+    if not saknr_list or not ktopl:
+        return {}
+    
+    saknr_list = list(set(saknr_list))  # dedupe
+    builder = WhereConditionBuilder()
+    
+    BATCH = 30
+    all_rows = []
+    for i in range(0, len(saknr_list), BATCH):
+        batch = saknr_list[i:i + BATCH]
+        conditions = [
+            builder.eq('KTOPL', [ktopl]),
+            builder.eq('SAKNR', batch),
+        ]
+        where = builder.merge(conditions)
+        chunk = sap.read_table('SKA1', SKA1_FIELDS, where=where)
+        all_rows.extend(chunk)
+    
+    result = {}
+    for r in all_rows:
+        saknr = r.get('SAKNR', '').strip()
+        bilkt = r.get('BILKT', '').strip()
+        if saknr and bilkt:
+            result[saknr] = bilkt
+    
+    log.info(f"SKA1 BILKT mapping loaded: {len(result)} accounts")
+    return result
+# =============================================================================
+# SECTION 12: ZRFV0011 - EXPENSE DETAIL LIST (PCA) DATA
+# =============================================================================
+#
+# Functions de support Profit Center Accounting report (ZFV011).
+# Tuong duong ABAP ZRFV0011 SELECT_GLPCT_RTN + SELECT_CEPCT_RTN.
+#
+# Differences with ZFV010 (CCA):
+#   - GLPCT (EC-PCA Totals Table) thay vi COSP+COSS+ONRKS
+#   - CEPCT (Profit Center Texts) thay vi CSKT (Cost Center Texts)
+#   - PRCTR thay vi KOSTL
+#   - Period filter qua HSL01..HSL12 fields (giong COSP), khong dung MONAT range
+#
+# =============================================================================
+
+
+# GLPCT field structure (PCA Expense Detail - dung HSL fields va RHOART filter)
+# Khac voi GLPCT_FIELDS o Section 6 (ZRFV0002 dung MSL fields voi RACCT=SPACE)
+GLPCT_PCA_FIELDS_KEY = ['RLDNR', 'RRCTY', 'RVERS', 'RYEAR', 'RPMAX']
+GLPCT_PCA_FIELDS_DIM = ['RPRCTR', 'RHOART', 'RFAREA', 'KOKRS', 'RACCT']
+GLPCT_PCA_FIELDS_HSL = [f'HSL{i:02d}' for i in range(1, 13)]   # HSL01..HSL12
+GLPCT_PCA_FIELDS = GLPCT_PCA_FIELDS_KEY + GLPCT_PCA_FIELDS_DIM + GLPCT_PCA_FIELDS_HSL
+
+
+# CEPCT field structure
+CEPCT_FIELDS = ['SPRAS', 'PRCTR', 'DATBI', 'KOKRS', 'KTEXT']
+
+
+def get_glpct_pca_data(
+    sap: 'SAPClient',
+    kokrs: str,
+    gjahr: str,
+    monat_from: int,
+    monat_to: int,
+    prctr_from: str = '',
+    prctr_to: str = '',
+    rldnr: str = '8A',
+    rrcty: str = '0',
+    rvers: str = '000',
+    rpmax: str = '016',
+    hoart_from: str = '01',
+    hoart_to: str = '99',
+) -> list[dict]:
+    """
+    Lay GLPCT (EC-PCA: Totals Table) cho Profit Center Accounting.
+    
+    Tuong duong ABAP ZRFV0011 SELECT_GLPCT_RTN:
+        SELECT RLDNR ... HSL01-HSL12
+        FROM GLPCT
+        WHERE RLDNR  = PA-RLDNR  (default '8A')
+        AND   RRCTY IN PA-RRCTY  (default '0')
+        AND   RVERS  = PA-RVERS  (default '000')
+        AND   RYEAR  = PA-GJAHR
+        AND   RPMAX  = PA-RPMAX  (default '016')
+        AND   KOKRS  = PA-BUKRS.
+        DELETE WHERE NOT RPRCTR IN PA-PRCTR
+                  OR NOT RHOART IN PA-HOART.
+    
+    Sau khi load, sum HSL01-HSL12 trong PA-MONAT range cho moi (RPRCTR, RACCT).
+    
+    Args:
+        sap: SAPClient instance
+        kokrs: Controlling Area (= BUKRS, vd 'V010')
+        gjahr: Fiscal Year (vd '2026')
+        monat_from/monat_to: Period range (1-12)
+        prctr_from/prctr_to: Profit Center range filter (empty = all)
+        rldnr: Ledger (default '8A' theo ABAP)
+        rrcty: Record Type (default '0' = Actual)
+        rvers: Version (default '000')
+        rpmax: Period (default '016')
+        hoart_from/hoart_to: Type of origin range (default '01'-'99')
+    
+    Returns:
+        List[dict] voi:
+          - RPRCTR, RACCT, RHOART
+          - AMOUNT: Decimal = sum cua HSL fields trong period range
+        Chi tra ve rows co AMOUNT != 0 (giong ABAP WKL-EXIST check).
+    """
+    builder = WhereConditionBuilder()
+    
+    # Build WHERE conditions
+    conditions = [
+        builder.eq('RLDNR', [rldnr]),
+        builder.eq('RVERS', [rvers]),
+        builder.eq('RYEAR', [gjahr]),
+        builder.eq('RPMAX', [rpmax]),
+        builder.eq('KOKRS', [kokrs]),
+    ]
+    
+    # RRCTY: ABAP uses SELECT-OPTIONS, but typically single value '0'
+    if rrcty:
+        conditions.append(builder.eq('RRCTY', [rrcty]))
+    
+    where = builder.merge(conditions)
+    
+    rows = sap.read_table('GLPCT', GLPCT_PCA_FIELDS, where=where)
+    
+    # Filter PRCTR range (Python-side, like ABAP DELETE WHERE NOT IN)
+    if prctr_from or prctr_to:
+        filtered = []
+        for r in rows:
+            prctr = r.get('RPRCTR', '').strip()
+            if prctr_from and prctr < prctr_from:
+                continue
+            if prctr_to and prctr > prctr_to:
+                continue
+            filtered.append(r)
+        rows = filtered
+    
+    # Filter HOART range
+    filtered_hoart = []
+    for r in rows:
+        hoart = r.get('RHOART', '').strip()
+        if hoart_from and hoart < hoart_from:
+            continue
+        if hoart_to and hoart > hoart_to:
+            continue
+        filtered_hoart.append(r)
+    rows = filtered_hoart
+    
+    # Parse + sum HSL fields trong period range
+    result = []
+    for r in rows:
+        amount = Decimal('0')
+        has_value = False
+        for period in range(monat_from, monat_to + 1):
+            field = f'HSL{period:02d}'
+            val = _parse_decimal(r.get(field, ''))
+            amount += val
+            if val != 0:
+                has_value = True
+        
+        # ABAP: CHECK NOT WKL-EXIST IS INITIAL.
+        # Chi giu rows co amount khac 0 (it nhat 1 period co value)
+        if not has_value:
+            continue
+        
+        result.append({
+            'RPRCTR': r.get('RPRCTR', '').strip(),
+            'RACCT': r.get('RACCT', '').strip(),
+            'RHOART': r.get('RHOART', '').strip(),
+            'AMOUNT': amount,
+        })
+    
+    log.info(
+        f"GLPCT loaded: {len(rows)} raw rows, {len(result)} non-zero (period {monat_from}-{monat_to})"
+    )
+    return result
+
+
+def get_cepct_data(
+    sap: 'SAPClient',
+    kokrs: str,
+    prctr_list: list[str],
+    datbi_min: str,
+    spras: str = 'E',
+) -> list[dict]:
+    """
+    Lay CEPCT (Texts for Profit Center Master Data).
+    
+    Tuong duong ABAP SELECT_CEPCT_RTN:
+        SELECT SPRAS PRCTR DATBI KOKRS KTEXT
+        FROM CEPCT
+        FOR ALL ENTRIES IN PRCTR_TAB
+        WHERE SPRAS = SY-LANGU
+        AND   PRCTR = PRCTR_TAB-PRCTR
+        AND   DATBI >= WKG-DATUM
+        AND   KOKRS = PA-BUKRS.
+    
+    Args:
+        sap: SAPClient instance
+        kokrs: Controlling Area (= BUKRS, vd 'V010')
+        prctr_list: List of unique Profit Centers (sau khi truncate PRLEN)
+        datbi_min: Minimum DATBI date (YYYYMMDD format, = last day of period)
+        spras: Language (default 'E' = English)
+    
+    Returns:
+        List[dict] voi PRCTR (raw, 10-char), DATBI, KTEXT.
+        Caller phai dedupe theo truncated PRCTR + keep latest DATBI.
+    """
+    if not prctr_list:
+        return []
+    
+    builder = WhereConditionBuilder()
+    base_conditions = [
+        builder.eq('SPRAS', [spras]),
+        builder.eq('KOKRS', [kokrs]),
+    ]
+    if datbi_min:
+        base_conditions.append(builder.compare('DATBI', '>=', datbi_min))
+    
+    # Batch PRCTR (tranh OPTIONS overflow)
+    BATCH_PRCTR = 30
+    all_rows = []
+    
+    if len(prctr_list) <= BATCH_PRCTR:
+        conditions = base_conditions + [builder.eq('PRCTR', prctr_list)]
+        where = builder.merge(conditions)
+        all_rows = sap.read_table('CEPCT', CEPCT_FIELDS, where=where)
+    else:
+        for i in range(0, len(prctr_list), BATCH_PRCTR):
+            batch = prctr_list[i:i + BATCH_PRCTR]
+            conditions = base_conditions + [builder.eq('PRCTR', batch)]
+            where = builder.merge(conditions)
+            chunk = sap.read_table('CEPCT', CEPCT_FIELDS, where=where)
+            all_rows.extend(chunk)
+        log.info(
+            f"CEPCT batched: {len(prctr_list)} PRCTRs in "
+            f"{(len(prctr_list) + BATCH_PRCTR - 1) // BATCH_PRCTR} batches, "
+            f"got {len(all_rows)} rows"
+        )
+    
+    log.info(f"CEPCT loaded: {len(all_rows)} profit center texts")
+    return all_rows
+# =============================================================================
+# SECTION 13: ZRFV0012 - PROFIT CENTER INCREASE AND DECREASE LIST DATA
+# =============================================================================
+#
+# Functions ho tro Profit Center Increase/Decrease report (ZFV012).
+# Tuong duong ABAP ZRFV0012 - bao cao ma tran:
+#   - Cot: Profit Center Group hierarchy + Profit Center (max 6/page)
+#   - Hang: Account Group (Position rows trong FS Version)
+#   - Cell: amount + ratio (% Production hoac % Sales)
+#
+# Khac biet voi ZFV011:
+#   - Can lay Profit Center Group hierarchy tu SETHEADER/SETNODE/SETLEAF
+#   - Can lay ca HSL fields (amounts) va MSL fields (production qty)
+#   - Can lay TKA02 (Controlling Area mapping)
+#   - FS Version filter chi giu Position nodes (P type) - khong giu Accounts
+#
+# =============================================================================
+
+
+# SETHEADER - Header info cho Group (top-level)
+SETHEADER_FIELDS = ['SETCLASS', 'SUBCLASS', 'SETNAME']
+
+# SETHEADERT - Group description (multi-language)
+SETHEADERT_FIELDS = ['SETCLASS', 'SUBCLASS', 'SETNAME', 'LANGU', 'DESCRIPT']
+
+# SETNODE - Group hierarchy (parent-child relationship between groups)
+SETNODE_FIELDS = [
+    'SETCLASS',       # 0106 = Profit Center Group
+    'SUBCLASS',       # Controlling Area
+    'SETNAME',        # Parent group name
+    'LINEID',         # Line counter
+    'SUBSETCLS',      # Child group SETCLASS
+    'SUBSETSCLS',     # Child group SUBCLASS
+    'SUBSETNAME',     # Child group SETNAME
+]
+
+# SETLEAF - Group values (Profit Center intervals)
+SETLEAF_FIELDS = [
+    'SETCLASS',       # 0106
+    'SUBCLASS',       # Controlling Area
+    'SETNAME',        # Group name
+    'LINEID',         # Line counter
+    'VALSIGN',        # I = include, E = exclude
+    'VALOPTION',      # EQ, BT, ...
+    'VALFROM',        # Profit Center from
+    'VALTO',          # Profit Center to (range)
+]
+
+# TKA02 - Controlling Area Assignment (BUKRS -> KOKRS)
+TKA02_FIELDS = ['BUKRS', 'GSBER', 'KOKRS']
+
+# CEPC - Profit Center Master (for ZFV012 - need DATAB validity check)
+CEPC_FULL_FIELDS = ['PRCTR', 'DATBI', 'DATAB', 'KOKRS']
+
+
+def get_tka02_kokrs(sap: 'SAPClient', bukrs: str) -> str:
+    """
+    Lay Controlling Area (KOKRS) cua 1 Company Code.
+    
+    Tuong duong ABAP:
+        SELECT SINGLE KOKRS FROM TKA02 WHERE BUKRS = PA-BUKRS.
+    
+    Trong V010 convention: KOKRS = BUKRS = 'V010', nhung doi voi cac
+    company codes khac, KOKRS co the khac.
+    
+    Returns:
+        KOKRS string. Fallback ve bukrs neu khong tim duoc (V010 convention).
+    """
+    builder = WhereConditionBuilder()
+    where = builder.eq('BUKRS', [bukrs])
+    rows = sap.read_table('TKA02', TKA02_FIELDS, where=where)
+    
+    if rows:
+        kokrs = rows[0].get('KOKRS', '').strip()
+        if kokrs:
+            log.info(f"TKA02: BUKRS={bukrs} -> KOKRS={kokrs}")
+            return kokrs
+    
+    log.warning(f"TKA02: BUKRS={bukrs} khong tim duoc KOKRS, fallback = bukrs")
+    return bukrs
+
+
+def get_set_group_description(
+    sap: 'SAPClient',
+    setclass: str,
+    subclass: str,
+    setname: str,
+    spras: str = 'E',
+) -> str:
+    """
+    Lay description cua 1 Group node tu SETHEADERT.
+    
+    Tuong duong ABAP COLUMN_GET_RTN khi read NODES_TAB.
+    """
+    builder = WhereConditionBuilder()
+    conditions = [
+        builder.eq('SETCLASS', [setclass]),
+        builder.eq('SUBCLASS', [subclass]),
+        builder.eq('SETNAME', [setname]),
+        builder.eq('LANGU', [spras]),
+    ]
+    where = builder.merge(conditions)
+    rows = sap.read_table('SETHEADERT', SETHEADERT_FIELDS, where=where)
+    
+    if rows:
+        return rows[0].get('DESCRIPT', '').strip()
+    return ''
+
+
+def get_set_all_descriptions(
+    sap: 'SAPClient',
+    setclass: str,
+    subclass: str,
+    spras: str = 'E',
+) -> dict[str, str]:
+    """
+    Lay description cua TAT CA groups trong 1 SETCLASS+SUBCLASS (1 query).
+    
+    Returns:
+        dict {setname: description}
+    """
+    builder = WhereConditionBuilder()
+    conditions = [
+        builder.eq('SETCLASS', [setclass]),
+        builder.eq('SUBCLASS', [subclass]),
+        builder.eq('LANGU', [spras]),
+    ]
+    where = builder.merge(conditions)
+    rows = sap.read_table('SETHEADERT', SETHEADERT_FIELDS, where=where)
+    
+    result = {}
+    for r in rows:
+        name = r.get('SETNAME', '').strip()
+        desc = r.get('DESCRIPT', '').strip()
+        if name:
+            result[name] = desc
+    
+    log.info(f"SETHEADERT loaded: {len(result)} group descriptions "
+             f"(setclass={setclass}, subclass={subclass})")
+    return result
+
+
+def load_profit_center_hierarchy(
+    sap: 'SAPClient',
+    kokrs: str,
+    setname: str,
+    setclass: str = '0106',
+    spras: str = 'E',
+) -> dict:
+    """
+    Load cay Profit Center Group hierarchy.
+    
+    Tuong duong ABAP CREATE_TREEINFO_PRCTR_RTN nhung dung SETNODE+SETLEAF
+    thay vi BAPI_PROFITCENTERGRP_GETDETAIL.
+    
+    Args:
+        sap: SAPClient
+        kokrs: Controlling Area
+        setname: Root group name (vd 'PCV')
+        setclass: '0106' = Profit Center Group
+        spras: Language code
+    
+    Returns:
+        dict voi:
+          'root': str - root group name
+          'descriptions': dict {setname: description}
+          'children': dict {parent_setname: [child_setname, ...]}
+            (parent -> list of child SETNAMEs theo thu tu LINEID)
+          'leaves': dict {setname: [(valfrom, valto), ...]}
+            (group -> list of PRCTR intervals)
+    """
+    builder = WhereConditionBuilder()
+    
+    # 1. Load TAT CA SETNODE cho SETCLASS+SUBCLASS (de co ca cay con)
+    node_conditions = [
+        builder.eq('SETCLASS', [setclass]),
+        builder.eq('SUBCLASS', [kokrs]),
+    ]
+    node_where = builder.merge(node_conditions)
+    node_rows = sap.read_table('SETNODE', SETNODE_FIELDS, where=node_where)
+    
+    # Build map: parent_setname -> [(lineid, child_setname), ...]
+    children: dict[str, list[tuple[int, str]]] = {}
+    for r in node_rows:
+        parent = r.get('SETNAME', '').strip()
+        child = r.get('SUBSETNAME', '').strip()
+        lineid_str = r.get('LINEID', '').strip()
+        try:
+            lineid = int(lineid_str) if lineid_str else 0
+        except ValueError:
+            lineid = 0
+        if parent and child:
+            children.setdefault(parent, []).append((lineid, child))
+    
+    # Sort children by LINEID (thu tu trong cay)
+    children_sorted: dict[str, list[str]] = {}
+    for parent, lst in children.items():
+        lst.sort(key=lambda x: x[0])
+        children_sorted[parent] = [name for _, name in lst]
+    
+    log.info(f"SETNODE: {len(node_rows)} parent-child edges, "
+             f"{len(children_sorted)} parents have children")
+    
+    # 2. Load TAT CA SETLEAF (PC intervals)
+    leaf_conditions = [
+        builder.eq('SETCLASS', [setclass]),
+        builder.eq('SUBCLASS', [kokrs]),
+    ]
+    leaf_where = builder.merge(leaf_conditions)
+    leaf_rows = sap.read_table('SETLEAF', SETLEAF_FIELDS, where=leaf_where)
+    
+    leaves: dict[str, list[tuple[str, str]]] = {}
+    for r in leaf_rows:
+        gname = r.get('SETNAME', '').strip()
+        valfrom = r.get('VALFROM', '').strip()
+        valto = r.get('VALTO', '').strip()
+        valsign = r.get('VALSIGN', '').strip()
+        valoption = r.get('VALOPTION', '').strip()
+        
+        # Chi xu ly INCLUDE (I), bo qua EXCLUDE (E) cho don gian
+        if valsign and valsign != 'I':
+            continue
+        
+        if gname and valfrom:
+            # Neu VALOPTION khong phai BT (range), thi valto = valfrom
+            if valoption != 'BT' or not valto:
+                valto = valfrom
+            leaves.setdefault(gname, []).append((valfrom, valto))
+    
+    log.info(f"SETLEAF: {len(leaf_rows)} leaf rows, "
+             f"{len(leaves)} groups have PC intervals")
+    
+    # 3. Load descriptions (1 query cho tat ca groups)
+    descriptions = get_set_all_descriptions(sap, setclass, kokrs, spras)
+    
+    return {
+        'root': setname,
+        'descriptions': descriptions,
+        'children': children_sorted,
+        'leaves': leaves,
+    }
+
+
+# -----------------------------------------------------------------------------
+# GLPCT data lay ca HSL va MSL fields (cho ZRFV0012)
+# -----------------------------------------------------------------------------
+
+GLPCT_FULL_FIELDS_KEY = ['RLDNR', 'RRCTY', 'RVERS', 'RYEAR']
+GLPCT_FULL_FIELDS_DIM = ['RBUKRS', 'RPRCTR', 'KOKRS', 'RACCT', 'STAGR']
+GLPCT_FULL_FIELDS_HSL = [f'HSL{i:02d}' for i in range(1, 13)]
+GLPCT_FULL_FIELDS_MSL = [f'MSL{i:02d}' for i in range(1, 13)]
+GLPCT_FULL_FIELDS = (
+    GLPCT_FULL_FIELDS_KEY + GLPCT_FULL_FIELDS_DIM +
+    GLPCT_FULL_FIELDS_HSL + GLPCT_FULL_FIELDS_MSL
+)
+
+
+def get_glpct_full_data(
+    sap: 'SAPClient',
+    kokrs: str,
+    bukrs: str,
+    gjahr: str,
+    monat_from: int,
+    monat_to: int,
+    rldnr: str = '8A',
+    rrcty: str = '0',
+    rvers: str = '000',
+    stagr: str = 'A000',
+) -> list[dict]:
+    """
+    Lay GLPCT (full: ca HSL va MSL) cho ZFV012.
+    
+    Tuong duong ABAP ZRFV0012 SELECT_GLPCT_RTN:
+        SELECT ... FROM GLPCT
+        WHERE RLDNR  = PA-RLDNR  (default '8A')
+        AND   RRCTY  = PA-RRCTY  (default '0')
+        AND   RVERS  = PA-RVERS  (default '000')
+        AND   RYEAR  = PA-RYEAR
+        AND   RBUKRS IN PA-BUKR1
+        AND   KOKRS  = TKA02_BUKR1_TAB-KOKRS.
+    
+    Returns:
+        List[dict] voi:
+          - RBUKRS, RPRCTR, KOKRS, RACCT, STAGR (key)
+          - AMOUNT_HSL: Decimal = sum HSL01..HSL12 trong [monat_from..monat_to]
+          - AMOUNT_MSL: Decimal = sum MSL01..MSL12 trong [monat_from..monat_to]
+    """
+    builder = WhereConditionBuilder()
+    conditions = [
+        builder.eq('RLDNR', [rldnr]),
+        builder.eq('RRCTY', [rrcty]),
+        builder.eq('RVERS', [rvers]),
+        builder.eq('RYEAR', [gjahr]),
+        builder.eq('RBUKRS', [bukrs]),
+        builder.eq('KOKRS', [kokrs]),
+    ]
+    where = builder.merge(conditions)
+    
+    rows = sap.read_table('GLPCT', GLPCT_FULL_FIELDS, where=where)
+    
+    result = []
+    for r in rows:
+        amount_hsl = Decimal('0')
+        amount_msl = Decimal('0')
+        for period in range(monat_from, monat_to + 1):
+            amount_hsl += _parse_decimal(r.get(f'HSL{period:02d}', ''))
+            amount_msl += _parse_decimal(r.get(f'MSL{period:02d}', ''))
+        
+        # Chi giu rows co ca HSL hoac MSL khac 0
+        if amount_hsl == 0 and amount_msl == 0:
+            continue
+        
+        result.append({
+            'RBUKRS': r.get('RBUKRS', '').strip(),
+            'RPRCTR': r.get('RPRCTR', '').strip(),
+            'KOKRS': r.get('KOKRS', '').strip(),
+            'RACCT': r.get('RACCT', '').strip(),
+            'STAGR': r.get('STAGR', '').strip(),
+            'AMOUNT_HSL': amount_hsl,
+            'AMOUNT_MSL': amount_msl,
+        })
+    
+    log.info(
+        f"GLPCT (full) loaded: {len(rows)} raw rows, {len(result)} non-zero "
+        f"(period {monat_from}-{monat_to})"
+    )
+    return result
+
+
+def get_cepc_for_groups(
+    sap: 'SAPClient',
+    kokrs: str,
+    valid_from: str,
+    valid_to: str,
+) -> list[dict]:
+    """
+    Lay TAT CA Profit Center master (CEPC) trong 1 KOKRS, filter validity range.
+    
+    Tuong duong ABAP SELECT_CEPC_RTN:
+        SELECT PRCTR DATBI KOKRS DATAB
+        FROM CEPC
+        WHERE PRCTR BETWEEN PAR_REC-VALFROM AND PAR_REC-VALTO
+        AND   KOKRS = TKA02_BUKR1_REC-KOKRS.
+        
+        IF ( WKG-DATES BETWEEN W_CEPC_REC-DATAB AND W_CEPC_REC-DATBI )
+        OR ( WKG-DATEE BETWEEN W_CEPC_REC-DATAB AND W_CEPC_REC-DATBI )
+        OR ( WKG-DATES <= W_CEPC_REC-DATAB AND W_CEPC_REC-DATBI <= WKG-DATEE ).
+            APPEND W_CEPC_REC TO CEPC_TAB.
+    
+    Args:
+        valid_from: First day of period (YYYYMMDD)
+        valid_to: Last day of period (YYYYMMDD)
+    
+    Returns:
+        List[dict] CEPC records co validity overlap voi period.
+    """
+    builder = WhereConditionBuilder()
+    where = builder.eq('KOKRS', [kokrs])
+    
+    rows = sap.read_table('CEPC', CEPC_FULL_FIELDS, where=where)
+    
+    # Filter validity overlap voi [valid_from..valid_to]
+    # ABAP logic:
+    #   - dates in [datab..datbi]
+    #   - dates < datab AND datbi <= dates_end
+    #   - dates_end in [datab..datbi]
+    filtered = []
+    seen_prctr = set()
+    for r in rows:
+        prctr = r.get('PRCTR', '').strip()
+        datbi = r.get('DATBI', '').strip()
+        datab = r.get('DATAB', '').strip()
+        
+        if not prctr:
+            continue
+        if not datab or not datbi:
+            continue
+        
+        # Check validity overlap
+        overlap = (
+            (datab <= valid_from <= datbi) or
+            (datab <= valid_to <= datbi) or
+            (valid_from <= datab and datbi <= valid_to)
+        )
+        if not overlap:
+            continue
+        
+        # Dedupe theo PRCTR (giu latest DATBI - sort done by SAP)
+        if prctr in seen_prctr:
+            continue
+        seen_prctr.add(prctr)
+        
+        filtered.append({
+            'PRCTR': prctr,
+            'DATBI': datbi,
+            'DATAB': datab,
+            'KOKRS': r.get('KOKRS', '').strip(),
+        })
+    
+    # Sort by PRCTR
+    filtered.sort(key=lambda x: x['PRCTR'])
+    log.info(f"CEPC valid in period: {len(filtered)} unique PCs "
+             f"(from {len(rows)} raw, kokrs={kokrs})")
+    return filtered

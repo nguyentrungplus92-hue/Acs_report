@@ -1,0 +1,373 @@
+{% load humanize %}{% load report_filters %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Fixed Asset Depreciation List - {{ data.company_name }}</title>
+<style>
+  @page { 
+    size: A4 landscape; 
+    margin: 5mm;
+  }
+  html, body {
+    margin: 0;
+    padding: 0;
+  }
+  body { 
+    font-family: "Segoe UI", Tahoma, Verdana, sans-serif;
+    font-size: 10pt; 
+    background: #f0f0f0;
+  }
+  
+  .web-wrapper {
+    padding: 10px;
+  }
+  
+  /* PAGE */
+  .page { 
+    background: white;
+    padding: 15px;
+    margin-bottom: 30px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.15);
+    box-sizing: border-box;
+    page-break-after: always;
+    break-after: page;
+    position: relative;
+  }
+  .page:last-child {
+    page-break-after: auto;
+    break-after: auto;
+    margin-bottom: 10px;
+  }
+  /* Visual page separator on screen (between pages) */
+  .page::after {
+    content: '';
+    display: block;
+    position: absolute;
+    bottom: -16px;
+    left: 0;
+    right: 0;
+    height: 1px;
+    border-top: 2px dashed #ccc;
+  }
+  .page:last-child::after {
+    display: none;
+  }
+  
+  /* Page summary banner (only on screen, hidden when print) */
+  .page-summary {
+    text-align: center;
+    padding: 6px 10px;
+    margin-bottom: 12px;
+    background: #e8f5fc;
+    border: 1px solid #b8cce4;
+    border-radius: 3px;
+    color: #1f3864;
+    font-size: 9pt;
+  }
+  
+  /* SAP-style header bar */
+  .sap-header-bar {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #b8cce4 100%);
+    background-color: #b8cce4;
+    border: 1px solid #8faadc;
+    padding: 4px 12px;
+    font-weight: bold;
+    font-size: 11pt;
+    color: #1f3864;
+    font-style: italic;
+    margin-bottom: 4px;
+    text-align: center;
+  }
+  
+  /* Header section */
+  .header-section {
+    position: relative;
+    margin-bottom: 4px;
+  }
+  
+  .header-bottom-row {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+    font-size: 10pt;
+  }
+  .header-bottom-row .hg-left {
+    display: table-cell;
+    width: 50%;
+    vertical-align: middle;
+    padding-right: 10px;
+  }
+  .header-bottom-row .hg-period {
+    display: table-cell;
+    width: 30%;
+    text-align: left;
+    vertical-align: middle;
+    font-style: italic;
+  }
+  .header-bottom-row .hg-page {
+    display: table-cell;
+    width: 20%;
+    text-align: right;
+    font-style: italic;
+    vertical-align: middle;
+    padding-right: 10px;
+  }
+  
+  .company-info {
+    font-size: 10pt;
+    margin: 0;
+    font-weight: bold;
+  }
+  
+  /* MAIN TABLE - 17 cols */
+  table.fa { 
+    width: 100%; 
+    border-collapse: collapse; 
+    table-layout: fixed; 
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 7pt;
+    color: #0743ab;
+  }
+  table.fa th, table.fa td { 
+    border: 1px solid #a0a0a0; 
+    padding: 2px 3px;
+    vertical-align: middle;
+    line-height: 1.2;
+    word-wrap: break-word;
+    overflow-wrap: anywhere;
+    overflow: hidden;
+  }
+  table.fa thead tr {
+    background: #dbe5f1;
+    color: #1f3864;
+  }
+  table.fa th { 
+    text-align: center;
+    font-weight: bold;
+    padding: 3px 2px;
+    font-size: 6.5pt;
+    white-space: normal;
+  }
+  
+  /* Column widths - 17 cols total (Text 65% + Amount 35%) */
+  table.fa .c-anln1   { width: 5%; text-align: left; }
+  table.fa .c-anln2   { width: 3%; text-align: center; }
+  table.fa .c-txt50   { width: 12%; text-align: left; }
+  table.fa .c-aktiv   { width: 5%; text-align: center; }
+  table.fa .c-lifnr   { width: 5%; text-align: left; }
+  table.fa .c-name1   { width: 9%; text-align: left; }
+  table.fa .c-menge   { width: 4%; text-align: right; }
+  table.fa .c-kostl   { width: 5%; text-align: left; }
+  table.fa .c-ord43   { width: 3%; text-align: center; }
+  table.fa .c-ordtx   { width: 6%; text-align: left; }
+  table.fa .c-srvlife { width: 4%; text-align: center; }
+  table.fa .c-pcvlife { width: 4%; text-align: center; }
+  table.fa .c-amt     { width: 7%; text-align: right; padding-right: 4px; }
+  
+  /* Data cells smaller font + nowrap on numbers */
+  table.fa td.c-amt {
+    font-size: 6.8pt;
+    white-space: nowrap;
+  }
+  table.fa td.c-anln1, table.fa td.c-anln2, table.fa td.c-aktiv,
+  table.fa td.c-lifnr, table.fa td.c-kostl, table.fa td.c-ord43 {
+    white-space: nowrap;
+  }
+  
+  /* Total row */
+  tr.total-row {
+    background: #dbe5f1;
+    font-weight: bold;
+  }
+  tr.total-row td {
+    border-top: 2px solid #1f3864;
+    color: #1f3864;
+    font-family: "Segoe UI", sans-serif;
+    font-size: 8pt;
+  }
+  tr.total-row .c-amt {
+    font-family: "Courier New", monospace;
+    color: #0743ab;
+  }
+  
+  /* Empty state */
+  .no-data {
+    text-align: center;
+    padding: 30px;
+    color: #999;
+    font-size: 11pt;
+    font-style: italic;
+  }
+  
+  .printed-line {
+    text-align: right;
+    font-size: 7.5pt;
+    color: #808080;
+    margin-top: 3px;
+    font-family: "Segoe UI", sans-serif;
+  }
+  
+  .actions { 
+    margin: 0 0 15px 0;
+    padding: 8px;
+    background: white;
+    border-radius: 4px;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.1);
+  }
+  .actions a {
+    display: inline-block; 
+    padding: 6px 14px;
+    background: #595959; 
+    color: white;
+    text-decoration: none; 
+    border-radius: 3px;
+    margin-right: 8px;
+    font-size: 9pt;
+  }
+  .actions a:hover { background: #404040; }
+  
+  /* Print */
+  @media print {
+    body { background: white; }
+    .web-wrapper { padding: 0; }
+    .actions, .no-print, .page-summary { display: none !important; }
+    
+    .page { 
+      box-shadow: none; 
+      padding: 0; 
+      margin: 0;
+    }
+    .page::after {
+      display: none;
+    }
+    
+    table.fa thead {
+      display: table-header-group;
+    }
+    table.fa tr {
+      page-break-inside: avoid;
+    }
+  }
+</style>
+</head>
+<body>
+
+<div class="web-wrapper">
+
+<div class="actions no-print">
+  <a href="javascript:window.history.back()">← Back</a>
+  <a href="javascript:window.print()">🖨️ Print</a>
+</div>
+
+{% if not data.has_data %}
+  <div class="page">
+    <div class="sap-header-bar">Fixed Asset Depreciation List</div>
+    <div class="no-data">
+      ⚠️ {{ data.error_message }}
+    </div>
+  </div>
+{% else %}
+  {% if data.pages|length > 1 %}
+  <div class="page-summary no-print">
+    📄 Tổng cộng <strong>{{ data.rows|length }}</strong> tài sản, hiển thị trên <strong>{{ data.pages|length }}</strong> trang ({{ data.rows_per_page }} dòng/trang)
+  </div>
+  {% endif %}
+  
+  {% for page in data.pages %}
+  <div class="page">
+    
+    <!-- SAP-style header bar -->
+    <div class="sap-header-bar">Fixed Asset Depreciation List</div>
+    
+    <!-- Header section -->
+    <div class="header-section">
+      <div class="header-bottom-row">
+        <div class="hg-left">
+          <div class="company-info">{{ data.bukrs }}:{{ data.company_name }}</div>
+        </div>
+        <div class="hg-period">{{ data.period_label }}</div>
+        <div class="hg-page">Page. {{ page.page_num|stringformat:"03d" }} / {{ page.total_pages|stringformat:"03d" }}</div>
+      </div>
+    </div>
+    
+    <!-- Main items table - 17 cols matching ABAP -->
+    <table class="fa">
+      <thead>
+        <tr>
+          <th class="c-anln1">Asset No.</th>
+          <th class="c-anln2">SNo.</th>
+          <th class="c-txt50">Description</th>
+          <th class="c-aktiv">Cap.date</th>
+          <th class="c-lifnr">Vendor</th>
+          <th class="c-name1">Supplier name</th>
+          <th class="c-menge">Quantity</th>
+          <th class="c-kostl">Cost.ctr</th>
+          <th class="c-ord43">EvGr</th>
+          <th class="c-ordtx">EvGr Text</th>
+          <th class="c-srvlife">SRV<br>(yr/mo)</th>
+          <th class="c-pcvlife">PCV<br>(yr/mo)</th>
+          <th class="c-amt">Acquisition<br>Value</th>
+          <th class="c-amt">SRV<br>Accm.deprec</th>
+          <th class="c-amt">PCV<br>Accm.deprec</th>
+          <th class="c-amt">SRV<br>Book value</th>
+          <th class="c-amt">PCV<br>Book value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in page.rows %}
+        <tr>
+          <td class="c-anln1">{{ row.anln1 }}</td>
+          <td class="c-anln2">{{ row.anln2 }}</td>
+          <td class="c-txt50">{{ row.txt50 }}</td>
+          <td class="c-aktiv">
+            {% if row.aktiv %}{{ row.aktiv|slice:"4:6" }}/{{ row.aktiv|slice:":4" }}{% endif %}
+          </td>
+          <td class="c-lifnr">{{ row.lifnr }}</td>
+          <td class="c-name1">{{ row.name1 }}</td>
+          <td class="c-menge">{{ row.menge|money:0 }}</td>
+          <td class="c-kostl">{{ row.kostl }}</td>
+          <td class="c-ord43">{{ row.ord43 }}</td>
+          <td class="c-ordtx">{{ row.ordtx }}</td>
+          <td class="c-srvlife">
+            {% if row.srv_ndjar %}{{ row.srv_ndjar }}/{{ row.srv_ndper|slice:"-2:" }}{% endif %}
+          </td>
+          <td class="c-pcvlife">
+            {% if row.pcv_ndjar %}{{ row.pcv_ndjar }}/{{ row.pcv_ndper|slice:"-2:" }}{% endif %}
+          </td>
+          <td class="c-amt">{{ row.z_val|money_by_curr:data.srv_currency }}</td>
+          <td class="c-amt">{{ row.srv_afa|money_by_curr:data.srv_currency }}</td>
+          <td class="c-amt">{{ row.pcv_afa|money_by_curr:data.pcv_currency }}</td>
+          <td class="c-amt">{{ row.srv_net|money_by_curr:data.srv_currency }}</td>
+          <td class="c-amt">{{ row.pcv_net|money_by_curr:data.pcv_currency }}</td>
+        </tr>
+        {% endfor %}
+        
+        {% if page.is_last %}
+        <!-- Total row - chi show o page cuoi -->
+        <tr class="total-row">
+          <td colspan="12" style="text-align: right; padding-right: 12px;">T o t a l</td>
+          <td class="c-amt">{{ data.summary.z_val|money_by_curr:data.srv_currency }}</td>
+          <td class="c-amt">{{ data.summary.srv_afa|money_by_curr:data.srv_currency }}</td>
+          <td class="c-amt">{{ data.summary.pcv_afa|money_by_curr:data.pcv_currency }}</td>
+          <td class="c-amt">{{ data.summary.srv_net|money_by_curr:data.srv_currency }}</td>
+          <td class="c-amt">{{ data.summary.pcv_net|money_by_curr:data.pcv_currency }}</td>
+        </tr>
+        {% endif %}
+      </tbody>
+    </table>
+    
+    {% if page.is_last and data.print_date %}
+      <div class="printed-line">
+        Printed: {{ data.print_date }}
+      </div>
+    {% endif %}
+    
+  </div>
+  {% endfor %}
+{% endif %}
+
+</div>
+
+</body>
+</html>
