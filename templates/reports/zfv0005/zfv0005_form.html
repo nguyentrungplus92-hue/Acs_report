@@ -4,9 +4,9 @@
 
 {% block extra_head %}
 <style>
-  .form-row { margin-bottom: 12px; }
+  .form-row { margin-bottom: 10px; }
   .form-row label { display: inline-block; width: 200px; font-weight: 600; vertical-align: top; }
-  .form-row input[type="text"], 
+  .form-row input[type="text"],
   .form-row input[type="number"],
   .form-row input[type="date"] {
     padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
@@ -16,7 +16,7 @@
     padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
     vertical-align: top;
   }
-  
+
   /* Grid 2 cot cho 5 SELECT-OPTIONS textareas */
   .patterns-grid {
     display: grid;
@@ -55,20 +55,15 @@
     color: #6c757d;
     line-height: 1.3;
   }
-  /* General Ledger card span 2 cot (vi nam mot minh hang cuoi) */
-  .pattern-card.span-2 {
-    grid-column: 1 / -1;
-  }
-  .pattern-card.span-2 textarea {
-    min-height: 60px;
-  }
-  
-  /* Collapsible "Tuy chon" fieldset - +/- button next to legend */
+  .pattern-card.span-2 { grid-column: 1 / -1; }
+  .pattern-card.span-2 textarea { min-height: 60px; }
+
+  /* Collapsible fieldset */
   fieldset.collapsible {
     padding: 0;
     border: 1px solid #dee2e6;
     border-radius: 4px;
-    margin-bottom: 20px;
+    margin-bottom: 10px;
     position: relative;
   }
   fieldset.collapsible details > summary {
@@ -81,63 +76,59 @@
     align-items: center;
     gap: 8px;
   }
-  fieldset.collapsible details > summary:hover {
-    background: #f0f4fa;
-  }
-  fieldset.collapsible details > summary::-webkit-details-marker {
-    display: none;
-  }
-  /* "Legend" - chu Tuy chon in dam, nhin nhu legend that */
+  fieldset.collapsible details > summary:hover { background: #f0f4fa; }
+  fieldset.collapsible details > summary::-webkit-details-marker { display: none; }
   fieldset.collapsible .legend-like {
-    font-weight: 600;
-    color: #1f3864;
-    font-size: 14px;
+    font-weight: 600; color: #1f3864; font-size: 14px;
   }
-  /* Triangle arrow - ▶ collapsed / ▼ expanded (no circle border) */
   fieldset.collapsible .toggle-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: #1f3864;
-    line-height: 1;
-    transition: color 0.15s ease;
-    font-size: 0;  /* hide the literal text in HTML, use ::before */
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #1f3864; line-height: 1;
+    transition: color 0.15s ease; font-size: 0;
   }
-  fieldset.collapsible details > summary:hover .toggle-btn {
-    color: #003a6b;
-  }
-  /* Collapsed: ▶ (right-pointing triangle) */
+  fieldset.collapsible details > summary:hover .toggle-btn { color: #003a6b; }
   fieldset.collapsible details:not([open]) > summary .toggle-btn::before {
-    content: '▶';
-    font-size: 11px;
+    content: '\25B6'; font-size: 11px;
   }
-  /* Expanded: ▼ (down-pointing triangle) */
   fieldset.collapsible details[open] > summary .toggle-btn::before {
-    content: '▼';
-    font-size: 11px;
+    content: '\25BC'; font-size: 11px;
   }
   fieldset.collapsible .summary-hint {
-    color: #6c757d;
-    font-weight: normal;
-    font-size: 12px;
+    color: #6c757d; font-weight: normal; font-size: 12px;
   }
   fieldset.collapsible .collapsible-content {
-    padding: 10px 15px 15px 15px;
-    border-top: 1px solid #e0e6ed;
+    padding: 10px 15px 15px 15px; border-top: 1px solid #e0e6ed;
   }
-  .range-pair {
-    display: inline-block;
-  }
+  .range-pair { display: inline-block; }
   .range-pair input { width: 140px; margin-right: 5px; }
   .range-pair .sep { margin: 0 5px; color: #666; }
-  fieldset { 
+  fieldset {
     border: 1px solid #dee2e6; border-radius: 4px;
-    padding: 15px; margin-bottom: 20px;
+    padding: 15px; margin-bottom: 10px;
   }
   legend { font-weight: 600; padding: 0 10px; color: #1f3864; }
   .output-format label { margin-right: 20px; font-weight: normal; width: auto; }
   .checkbox-row label { width: auto; font-weight: normal; }
   small { color: #6c757d; }
+
+  /* ----- Thu hep khoang cach quanh tieu de ----- */
+  .card { padding-top: 12px; }
+  .card > div:first-child { margin-top: 0; }
+  .card h2 { margin-top: 0; margin-bottom: 10px; }
+  .card > p { margin-top: 0; margin-bottom: 10px; }
+
+  /* Nhom nut o goc tren phai */
+  .header-actions { display: flex; gap: 10px; align-items: center; }
+  .header-actions .btn-secondary {
+    background: #fff;
+    color: #6c757d;
+    border: 1px solid #ced4da;
+    font-weight: normal;
+  }
+  .header-actions .btn-secondary:hover {
+    background: #f1f3f5;
+    color: #495057;
+  }
 </style>
 {% endblock %}
 
@@ -145,17 +136,20 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center;">
     <h2>💰 Bankroll Status Daily Report (ZFV005)</h2>
-    <a href="/" class="btn btn-secondary">← Dashboard</a>
+    <div class="header-actions">
+      <button type="submit" form="zfv005-form" class="btn">▶ Chạy báo cáo</button>
+      <a href="/" class="btn btn-secondary">← Dashboard</a>
+    </div>
   </div>
   <p>Báo cáo Trạng thái Dòng tiền Hàng ngày - Port từ ABAP ZRFV0005 (Tcode ZFV005)</p>
-  
+
   {% if error_message %}
     <div class="alert alert-danger">❌ {{ error_message }}</div>
   {% endif %}
-  
+
   {% if allowed_companies %}
     <div class="alert alert-info">
-      <strong>Company Codes bạn được truy cập:</strong> 
+      <strong>Company Codes bạn được truy cập:</strong>
       {% for code in allowed_companies %}
         <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">
           {{ code }}
@@ -163,23 +157,23 @@
       {% endfor %}
     </div>
   {% endif %}
-  
-  <form method="post" action="">
+
+  <form method="post" action="" id="zfv005-form">
     {% csrf_token %}
-    
+
     {% if form.non_field_errors %}
       <div class="alert alert-danger">{{ form.non_field_errors }}</div>
     {% endif %}
-    
+
     <fieldset>
       <legend>Thông tin cơ bản</legend>
-      
+
       <div class="form-row">
         <label for="{{ form.bukrs.id_for_label }}">Company Code:</label>
         {{ form.bukrs }}
         {{ form.bukrs.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.key_date.id_for_label }}">Key Date:</label>
         {{ form.key_date }}
@@ -187,10 +181,10 @@
         {{ form.key_date.errors }}
       </div>
     </fieldset>
-    
+
     <fieldset>
       <legend>Bộ lọc Range</legend>
-      
+
       <div class="form-row">
         <label>G/L Account (HKONT):</label>
         <span class="range-pair">
@@ -199,24 +193,30 @@
         <br><small style="margin-left: 200px;">Để trống nếu không lọc theo G/L Account</small>
       </div>
     </fieldset>
-    
+
+    <fieldset class="output-format">
+      <legend>Output Format</legend>
+      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML (xem trực tiếp)</label>
+      <label><input type="radio" name="output_format" value="pdf"> 📄 PDF (download)</label>
+      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
+    </fieldset>
+
     <fieldset class="collapsible">
       <details>
         <summary>
           <span class="legend-like">Tùy chọn</span>
           <span class="toggle-btn" aria-hidden="true">▶</span>
-          <span class="summary-hint">(Chart of Accounts, Currency, Ledger, Patterns…)</span>
+          <span class="summary-hint">(Chart of Accounts, Currency, Ledger, Patterns …)</span>
         </summary>
         <div class="collapsible-content">
-      
+
       <div class="form-row">
         <label for="{{ form.ktopl.id_for_label }}">Chart of Accounts:</label>
         {{ form.ktopl }}
         <br><small style="margin-left: 200px;">Default: <code>PCV</code></small>
         {{ form.ktopl.errors }}
       </div>
-      
-      <!-- SELECT-OPTIONS textareas trong grid 2 cot (giong PA-BORRO/CASH/DPST/BORR2/HKONT) -->
+
       <div class="patterns-grid">
         <div class="pattern-card">
           <label for="{{ form.borro_input.id_for_label }}">LOANS (Text) — PA-BORRO</label>
@@ -224,28 +224,28 @@
           <small>{{ form.borro_input.help_text }}</small>
           {{ form.borro_input.errors }}
         </div>
-        
+
         <div class="pattern-card">
           <label for="{{ form.cash_input.id_for_label }}">CASH ON HAND — PA-CASH</label>
           {{ form.cash_input }}
           <small>{{ form.cash_input.help_text }}</small>
           {{ form.cash_input.errors }}
         </div>
-        
+
         <div class="pattern-card">
           <label for="{{ form.dpst_input.id_for_label }}">CASH IN BANK — PA-DPST</label>
           {{ form.dpst_input }}
           <small>{{ form.dpst_input.help_text }} (prefix <code>!</code> = exclude)</small>
           {{ form.dpst_input.errors }}
         </div>
-        
+
         <div class="pattern-card">
           <label for="{{ form.borr2_input.id_for_label }}">LOANS — PA-BORR2</label>
           {{ form.borr2_input }}
           <small>{{ form.borr2_input.help_text }}</small>
           {{ form.borr2_input.errors }}
         </div>
-        
+
         <div class="pattern-card span-2">
           <label for="{{ form.hkont_input.id_for_label }}">General Ledger Account — PA-HKONT</label>
           {{ form.hkont_input }}
@@ -253,35 +253,35 @@
           {{ form.hkont_input.errors }}
         </div>
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.waers.id_for_label }}">Account currency:</label>
         {{ form.waers }}
         <br><small style="margin-left: 200px;">Default: <code>USD</code></small>
         {{ form.waers.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.rldnr.id_for_label }}">Ledger:</label>
         {{ form.rldnr }}
         <br><small style="margin-left: 200px;">Default: <code>00</code></small>
         {{ form.rldnr.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.rrcty.id_for_label }}">Record Type:</label>
         {{ form.rrcty }}
         <br><small style="margin-left: 200px;">Default: <code>0</code></small>
         {{ form.rrcty.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.rvers.id_for_label }}">Version:</label>
         {{ form.rvers }}
         <br><small style="margin-left: 200px;">Default: <code>001</code></small>
         {{ form.rvers.errors }}
       </div>
-      
+
       <div class="form-row checkbox-row">
         <label>&nbsp;</label>
         {{ form.print_date_stamp }}
@@ -292,15 +292,7 @@
         </div>
       </details>
     </fieldset>
-    
-    <fieldset class="output-format">
-      <legend>Output Format</legend>
-      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML (xem trực tiếp)</label>
-      <label><input type="radio" name="output_format" value="pdf"> 📄 PDF (download)</label>
-      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
-    </fieldset>
-    
-    <button type="submit" class="btn">▶ Chạy báo cáo</button>
+
   </form>
 </div>
 {% endblock %}

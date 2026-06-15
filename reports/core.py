@@ -17,6 +17,10 @@ Cấu trúc trong file:
   9. RENDERERS           - HTML, PDF, Excel renderers
  10. T011 + SKAT         - Chart of Accounts info + G/L Account texts (cho ZFV0003)
  11. BKPF/BSEG/T003T/PARTNER - Document Print services (cho ZFV0004)
+ 12. GLT0 (RAW) + BSIS + SKB1 - Bankroll services (cho ZFV0005)
+ 13. SKA1 BILKT + ONRKS/COSP/COSS/CSKT - CCA services (cho ZFV0010)
+ 14. GLPCT (PCA) + CEPCT - Profit Center services (cho ZFV0011, ZFV0012)
+ 15. ANLA/ANLB/ANLC/ANLP/ANLV/ANLZ/ANLBZW/T087T/T093B/ANEK/ANEPV/TABWT/BSEG/BKPF - Asset services (cho ZFV0007, ZFV0015)
 =============================================================================
 """
 from __future__ import annotations
@@ -31,6 +35,10 @@ from io import BytesIO
 from typing import Any, Generic, Iterator, TypeVar
 
 from django.template.loader import render_to_string
+
+# Re-export SAPClient để reports không cần import trực tiếp từ sap_client.
+# Cho phép `from reports.core import SAPClient` thay vì `from reports.sap_client import SAPClient`.
+from reports.sap_client import SAPClient  # noqa: F401
 
 
 # =============================================================================
@@ -159,16 +167,6 @@ class AccountBalance:
 class PLAmounts:
     """
     P&L amounts cho 1 account (tương đương WKL-AMOUNTA/B/C trong ZRFV0002).
-    
-    Tùy theo mode:
-    - Monthly Report (mode='M'):
-        amount_a = HSL của tháng hiện tại
-        amount_b = tổng từ period 1 → period hiện tại (hoặc 7 → period nếu MONAT >= 7)
-        amount_c = 0 (không dùng)
-    - Fiscal Year-end Report (mode='Y'):
-        amount_a = HSL07 + ... + HSL12 (Second half: Oct-Mar)
-        amount_b = HSL01 + ... + HSL12 (Fiscal year: Apr-Mar)
-        amount_c = HSL01 + ... + HSL06 (First half: Apr-Sep)
     """
     account: str
     amount_a: Decimal
@@ -186,7 +184,7 @@ class GLT0QueryParams:
     rvers: str = '001'
     rpmax: str = '016'
     business_areas: list[str] | None = None
-    currency: str = ''   # Filter theo RTCUR (USD/JPY/VND), '' = tat ca
+    currency: str = ''
 
 
 class GLT0Aggregator:
@@ -201,9 +199,9 @@ class GLT0Aggregator:
         self._loaded = False
 
     def load(self, sap_client):
-        from reports.sap_client import get_glt0_data
+        from reports.sap_client import query_glt0
         
-        kwargs = dict(
+        rows = query_glt0(
             sap=sap_client,
             bukrs=self.params.bukrs,
             fiscal_year=self.params.fiscal_year,
@@ -212,13 +210,8 @@ class GLT0Aggregator:
             rvers=self.params.rvers,
             rpmax=self.params.rpmax,
             business_areas=self.params.business_areas,
+            currency=getattr(self.params, 'currency', '') or '',
         )
-        import inspect
-        sig = inspect.signature(get_glt0_data)
-        if 'currency' in sig.parameters:
-            kwargs['currency'] = getattr(self.params, 'currency', '') or ''
-        
-        rows = get_glt0_data(**kwargs)
         
         cache: dict[str, list[dict]] = defaultdict(list)
         for row in rows:
@@ -226,10 +219,6 @@ class GLT0Aggregator:
         
         self._cache = dict(cache)
         self._loaded = True
-
-    # -------------------------------------------------------------------------
-    # Balance Sheet methods (giữ nguyên cho ZRFV0001)
-    # -------------------------------------------------------------------------
 
     def get_balance(self, account: str) -> AccountBalance:
         if not self._loaded:
@@ -255,21 +244,11 @@ class GLT0Aggregator:
             closing_balance=closing,
         )
     
-    # -------------------------------------------------------------------------
-    # Helper for ZFV0003 - list accounts in range
-    # -------------------------------------------------------------------------
-    
     def list_accounts_in_range(
         self,
         account_from: str,
         account_to: str | None = None,
     ) -> list[str]:
-        """
-        Liet ke tat ca accounts da co transaction trong range [account_from, account_to].
-        Dung cho ZFV0003 de expand Account Interval thanh tung account.
-        
-        Returns: list account numbers, sorted asc.
-        """
         if not self._loaded:
             raise RuntimeError("Cần gọi load(sap_client) trước")
         
@@ -311,26 +290,7 @@ class GLT0Aggregator:
             closing_balance=closing,
         )
 
-    # -------------------------------------------------------------------------
-    # P&L methods (cho ZRFV0002)
-    # -------------------------------------------------------------------------
-
-    def get_pl_amounts(
-        self,
-        account: str,
-        mode: str,
-        monat: int,
-    ) -> PLAmounts:
-        """
-        Tính P&L amounts cho 1 account.
-        
-        Args:
-            account: G/L Account number
-            mode: 'M' = Monthly Report, 'Y' = Fiscal Year-end Report
-            monat: Fiscal period (1-12) - chỉ dùng cho mode 'M'
-        
-        Tương đương READ_GLT0_DATA_RTN trong ZRFV0002.
-        """
+    def get_pl_amounts(self, account: str, mode: str, monat: int) -> PLAmounts:
         if not self._loaded:
             raise RuntimeError("Cần gọi load(sap_client) trước")
         
@@ -338,13 +298,8 @@ class GLT0Aggregator:
         return self._aggregate_pl_records(records, mode, monat, 'HSL')
 
     def get_pl_amounts_for_range(
-        self,
-        account_from: str,
-        account_to: str,
-        mode: str,
-        monat: int,
+        self, account_from: str, account_to: str, mode: str, monat: int,
     ) -> PLAmounts:
-        """P&L amounts cho 1 range tài khoản."""
         if not self._loaded:
             raise RuntimeError("Cần gọi load(sap_client) trước")
         
@@ -362,50 +317,28 @@ class GLT0Aggregator:
         )
 
     @staticmethod
-    def _aggregate_pl_records(
-        records: list[dict],
-        mode: str,
-        monat: int,
-        prefix: str,
-    ) -> PLAmounts:
-        """
-        Tính amount_a/b/c từ list records.
-        
-        Logic ABAP:
-        Mode 'M' (Monthly):
-            DO WKG-MONAT TIMES.
-                IF WKG-MONAT >= 7. CHECK SY-INDEX >= 7. ENDIF.
-                WKL-AMOUNTA = HSL[idx]
-                WKL-AMOUNTB += HSL[idx]
-        Mode 'Y' (Year-end):
-            DO 12 TIMES.
-                IF idx 1-6: AMOUNTC += HSL[idx]
-                IF idx 7-12: AMOUNTA += HSL[idx]
-                AMOUNTB += HSL[idx]  (always)
-        """
+    def _aggregate_pl_records(records, mode, monat, prefix) -> PLAmounts:
         amount_a = Decimal('0')
         amount_b = Decimal('0')
         amount_c = Decimal('0')
         
         if mode == 'M':
-            # Monthly Report
             for rec in records:
                 rec_a = Decimal('0')
                 rec_b = Decimal('0')
                 
                 for idx in range(1, monat + 1):
-                    # Skip period 1-6 nếu monat >= 7 (chỉ tính từ period 7 trở đi)
                     if monat >= 7 and idx < 7:
                         continue
                     
                     val = rec.get(f'{prefix}{idx:02d}', Decimal('0'))
-                    rec_a = val           # AMOUNTA = HSL của period cuối cùng
-                    rec_b += val          # AMOUNTB = sum
+                    rec_a = val
+                    rec_b += val
                 
                 amount_a += rec_a
                 amount_b += rec_b
         
-        else:  # mode == 'Y' (Fiscal Year-end)
+        else:
             for rec in records:
                 rec_a = Decimal('0')
                 rec_b = Decimal('0')
@@ -415,10 +348,10 @@ class GLT0Aggregator:
                     val = rec.get(f'{prefix}{idx:02d}', Decimal('0'))
                     
                     if 1 <= idx <= 6:
-                        rec_c += val      # First half (Apr-Sep)
+                        rec_c += val
                     if 7 <= idx <= 12:
-                        rec_a += val      # Second half (Oct-Mar)
-                    rec_b += val          # Full fiscal year
+                        rec_a += val
+                    rec_b += val
                 
                 amount_a += rec_a
                 amount_b += rec_b
@@ -433,12 +366,11 @@ class GLT0Aggregator:
 
 
 # =============================================================================
-# 5. GLPCT AGGREGATOR (qua SAP RFC) - Profit Center Totals
+# 5. GLPCT AGGREGATOR
 # =============================================================================
 
 @dataclass(frozen=True)
 class GLPCTQueryParams:
-    """Params query GLPCT."""
     bukrs: str
     fiscal_year: int
     profit_centers: list[str]
@@ -456,30 +388,52 @@ class GLPCTAggregator:
         self._records: list[dict] = []
         self._loaded = False
 
+    # Fields cần lấy từ GLPCT cho P&L (key + MSL01..MSL12)
+    GLPCT_KEY_FIELDS = [
+        'RLDNR', 'RRCTY', 'RVERS', 'RYEAR',
+        'RPRCTR', 'RBUKRS', 'KOKRS', 'RACCT', 'STAGR',
+    ]
+    GLPCT_AMOUNT_FIELDS = [f'MSL{i:02d}' for i in range(1, 13)]
+    GLPCT_FIELDS = GLPCT_KEY_FIELDS + GLPCT_AMOUNT_FIELDS
+
     def load(self, sap_client):
-        from reports.sap_client import get_glpct_data
+        from reports.sap_client import query_glpct, _parse_decimal
         
         if not self.params.profit_centers:
             self._records = []
             self._loaded = True
             return
         
-        rows = get_glpct_data(
-            sap=sap_client,
-            bukrs=self.params.bukrs,
-            fiscal_year=self.params.fiscal_year,
-            profit_centers=self.params.profit_centers,
+        # Note V010: KOKRS = BUKRS = V010 nên truyền bukrs vào kokrs filter
+        raw_rows = query_glpct(
+            sap_client,
+            fields=self.GLPCT_FIELDS,
             rldnr=self.params.rldnr,
             rrcty=self.params.rrcty,
             rvers=self.params.rvers,
+            ryear=str(self.params.fiscal_year),
+            kokrs=self.params.bukrs,
+            prctr_list=self.params.profit_centers,
             stagr=self.params.stagr,
         )
         
-        self._records = rows
+        # Filter Python-side: RACCT blank (totals row) + RBUKRS matches
+        bukrs = self.params.bukrs
+        filtered = [
+            r for r in raw_rows
+            if not r.get('RACCT', '').strip()
+            and r.get('RBUKRS', '').strip() == bukrs
+        ]
+        
+        # Parse MSL01..MSL12 → Decimal
+        for row in filtered:
+            for f in self.GLPCT_AMOUNT_FIELDS:
+                row[f] = _parse_decimal(row.get(f, ''))
+        
+        self._records = filtered
         self._loaded = True
 
     def get_pl_amounts(self, mode: str, monat: int) -> PLAmounts:
-        """Tính P&L amounts từ GLPCT (tương đương READ_GLPCT_DATA_RTN)."""
         if not self._loaded:
             raise RuntimeError("Cần gọi load(sap_client) trước")
         
@@ -488,21 +442,18 @@ class GLPCTAggregator:
 
 
 # =============================================================================
-# 6. CEPC SERVICE - Profit Center Master Data
+# 6. CEPC SERVICE
 # =============================================================================
 
 class CEPCService:
-    """Service lấy danh sách Profit Centers cho 1 Controlling Area."""
-
     @classmethod
     def list_profit_centers(cls, sap_client, kokrs: str) -> list[str]:
-        """
-        Lấy danh sách PRCTR cho 1 Controlling Area.
-        Tương đương SELECT_CEPC_RTN trong ABAP.
-        """
-        from reports.sap_client import get_cepc_data
+        from reports.sap_client import query_cepc
         
-        rows = get_cepc_data(sap=sap_client, kokrs=kokrs)
+        rows = query_cepc(sap_client, kokrs=kokrs)
+        # Sort theo (KOKRS, PRCTR, DATBI) rồi dedup theo (KOKRS, PRCTR)
+        # → giữ lại record latest DATBI cho mỗi PC
+        rows.sort(key=lambda r: (r.get('KOKRS', ''), r.get('PRCTR', ''), r.get('DATBI', '')))
         
         seen = set()
         result = []
@@ -516,7 +467,7 @@ class CEPCService:
 
 
 # =============================================================================
-# 7. FS VERSION (qua SAP RFC)
+# 7. FS VERSION
 # =============================================================================
 
 NODE_TYPE_ROOT = 'R'
@@ -524,7 +475,6 @@ NODE_TYPE_POSITION = 'P'
 NODE_TYPE_ACCOUNT_INTERVAL = 'A'
 NODE_TYPE_GL_ACCOUNT = 'G'
 
-# Page index constants
 PAGE_ASSETS = 1
 PAGE_LIAB_EQUITY = 2
 PAGE_PL = 3
@@ -537,11 +487,11 @@ class FSNodeInfo:
     racct: str = ''
     racct_to: str = ''
     node_type: str = ''
-    page_index: int = 0      # 1=Assets, 2=Liab+Equity, 3=P&L
+    page_index: int = 0
     index: int = 0
     tlevel: int = 0
     pos_id: int | None = None
-    is_summable: bool = True    # SUMME flag tu FAGL_011PC
+    is_summable: bool = True
 
 
 @dataclass
@@ -563,12 +513,9 @@ class FSVersionTree:
 
 
 class FSVersionService:
-    """Service đọc FS Version từ SAP qua RFC."""
-
-    # Container patterns
-    ASSETS_CONTAINER_PATTERN = '0'      # 0XXX-1XXX
-    LIAB_CONTAINER_PATTERN = '2'        # 2XXX-3XXX
-    PL_CONTAINER_PATTERN = '4'          # 4XXX-9XXX (P&L)
+    ASSETS_CONTAINER_PATTERN = '0'
+    LIAB_CONTAINER_PATTERN = '2'
+    PL_CONTAINER_PATTERN = '4'
 
     def __init__(self, versn: str):
         self.versn = versn
@@ -632,12 +579,6 @@ class FSVersionService:
         return expanded
 
     def _assign_page_index(self, raw_nodes, nodes_by_id):
-        """
-        Gán page_index:
-        - Page 1 = Assets (container '0XXX-1XXX')
-        - Page 2 = Liabilities + Equity (container '2XXX-3XXX')
-        - Page 3 = P&L (container '4XXX-9XXX')
-        """
         page_index_by_id = {}
         
         level2_containers = [n for n in raw_nodes if n['tlevel'] == 2]
@@ -665,7 +606,6 @@ class FSVersionService:
 
     def _to_fs_node_info(self, raw, sequence, page_index):
         node_type = raw.get('node_type', '').strip()
-        # SUMME flag tu FAGL_011PC: 'X' = display sum, blank = no display
         is_summable = raw.get('is_summable', True)
         
         if node_type == 'A' and raw.get('account_from'):
@@ -702,7 +642,7 @@ class FSVersionService:
 
 
 # =============================================================================
-# 8. BASE REPORT (Template Method Pattern)
+# 8. BASE REPORT
 # =============================================================================
 
 TParams = TypeVar('TParams')
@@ -775,7 +715,6 @@ class HTMLRenderer(Renderer):
 
 
 class PDFRenderer(Renderer):
-    """Render PDF từ HTML template dùng pdfkit + wkhtmltopdf."""
     content_type = 'application/pdf'
     file_extension = 'pdf'
 
@@ -792,10 +731,6 @@ class PDFRenderer(Renderer):
         base_url: str | None = None,
         orientation: str = 'Landscape',
     ):
-        """
-        Args:
-            orientation: 'Landscape' (default, cho B/S) hoặc 'Portrait' (cho P&L line-size 170)
-        """
         self.html_renderer = HTMLRenderer(template_name)
         self.base_url = base_url
         self.orientation = orientation
@@ -891,48 +826,27 @@ class ExcelRendererBase(Renderer):
 
 
 # =============================================================================
-# 10. T011 + SKAT SERVICES (cho ZFV0003 - Expenses List)
+# 10. T011 + SKAT SERVICES (cho ZFV0003)
 # =============================================================================
-#
-# Tuong duong:
-#   - SELECT_T011_RTN: lay KTOPL (Chart of Accounts) cua FS Version
-#   - GET_SKAT_TXT50_RTN: lay G/L Account long text (TXT50)
-#
-# =============================================================================
-
 
 @dataclass(frozen=True)
 class GLAccountText:
-    """G/L Account long text."""
     saknr: str
     txt50: str
 
 
 class T011Service:
-    """Service lay info FS Version (T011) - dung de biet Chart of Accounts."""
-    
     @classmethod
     def get_chart_of_accounts(cls, sap_client, versn: str) -> str:
-        """
-        Lay KTOPL (Chart of Accounts) cua 1 FS Version.
+        from reports.sap_client import get_fs_version_info
         
-        Tuong duong SELECT_T011_RTN trong ABAP:
-            SELECT SINGLE KTOPL ERGAK FROM T011 WHERE VERSN = PA-VERSN
-        
-        Returns:
-            KTOPL string, vd 'V001' hoac '' neu khong tim thay
-        """
-        from reports.sap_client import get_t011_info
-        
-        info = get_t011_info(sap_client, versn)
+        info = get_fs_version_info(sap_client, versn)
         if not info:
             return ''
         return info.get('ktopl', '')
 
 
 class SKATService:
-    """Service lay G/L Account long text tu SKAT."""
-    
     @classmethod
     def get_account_texts(
         cls,
@@ -941,37 +855,20 @@ class SKATService:
         accounts: list[str],
         spras: str = 'E',
     ) -> dict[str, str]:
-        """
-        Lay TXT50 cho mot list accounts.
-        
-        Tuong duong loop GET_SKAT_TXT50_RTN trong ABAP, nhung gop thanh 1 query
-        de toi uu performance.
-        
-        Args:
-            sap_client: SAPClient instance
-            ktopl: Chart of Accounts (vd 'V001')
-            accounts: List G/L Account numbers can lay text
-            spras: Language code (default 'E' = English)
-        
-        Returns:
-            dict {saknr: txt50}
-        """
-        from reports.sap_client import get_skat_data
+        from reports.sap_client import query_skat
         
         if not accounts or not ktopl:
             return {}
         
-        # Dedupe accounts
         accounts = list(set(accounts))
         
-        rows = get_skat_data(
-            sap=sap_client,
+        rows = query_skat(
+            sap_client,
             ktopl=ktopl,
-            accounts=accounts,
+            saknr_list=accounts,
             spras=spras,
         )
         
-        # Build dict
         result = {}
         for row in rows:
             saknr = row.get('SAKNR', '').strip()
@@ -989,97 +886,63 @@ class SKATService:
         ranges: list[tuple[str, str]],
         spras: str = 'E',
     ) -> dict[str, str]:
-        """
-        Lay TAT CA accounts (cung TXT50) trong CoA thuoc cac ranges.
-        
-        Dung cho ZFV0003 de liet ke day du accounts trong report 
-        (ke ca accounts KHONG co transaction trong nam).
-        
-        Args:
-            sap_client: SAPClient instance
-            ktopl: Chart of Accounts
-            ranges: List of (from, to) tuples
-            spras: Language code
-        
-        Returns:
-            dict {saknr: txt50} - tat ca accounts thuoc bat ky range nao
-        """
         from reports.sap_client import get_skat_accounts_in_ranges
         
         if not ranges or not ktopl:
             return {}
         
         return get_skat_accounts_in_ranges(
-            sap=sap_client,
-            ktopl=ktopl,
-            ranges=ranges,
+            sap_client,
+            ktopl,
+            ranges,
             spras=spras,
         )
 
 
 # =============================================================================
-# 11. BKPF/BSEG/T003T/PARTNER NAME SERVICES (cho ZFV0004 - Print Document)
+# 11. BKPF/BSEG/T003T/PARTNER NAME SERVICES (cho ZFV0004)
 # =============================================================================
-#
-# Tuong duong:
-#   - GET_DOC_DATA: BKPF + BSEG queries
-#   - GET_T003T: Document type texts
-#   - KOART-based partner name lookup (D=Customer, K=Vendor, A=Asset)
-#
-# =============================================================================
-
 
 @dataclass(frozen=True)
 class DocumentItemData:
-    """1 item trong 1 document."""
-    buzei: int           # Item number
-    sgtxt: str           # Text
-    hkont: str           # G/L Account
-    txt50: str           # Account description (tu SKAT)
-    name1: str           # Partner name (Customer/Vendor) hoac Asset name
-    kostl: str           # Cost Center
-    shkzg: str           # 'S' = Debit, 'H' = Credit
-    wrbtr: Decimal       # Amount in document currency
-    dmbtr: Decimal       # Amount in local currency
+    buzei: int
+    sgtxt: str
+    hkont: str
+    txt50: str
+    name1: str
+    kostl: str
+    shkzg: str
+    wrbtr: Decimal
+    dmbtr: Decimal
     
     @property
     def amount_debit(self) -> Decimal:
-        """Amount cho cot Debit Local (Soll)."""
         return self.dmbtr if self.shkzg == 'S' else Decimal('0')
     
     @property
     def amount_credit(self) -> Decimal:
-        """Amount cho cot Credit Local (Haben)."""
         return self.dmbtr if self.shkzg == 'H' else Decimal('0')
     
     @property
     def signed_wrbtr(self) -> Decimal:
-        """WRBTR co dau (negative neu credit, giong ABAP)."""
         return -self.wrbtr if self.shkzg == 'H' else self.wrbtr
 
 
 @dataclass
 class DocumentHeaderData:
-    """1 document header voi tat ca items."""
-    blart: str                    # Doc type
-    bldat: date | None            # Doc date
-    budat: date | None            # Posting date
-    belnr: str                    # Doc number
-    usnam: str                    # User
-    waers: str                    # Currency
-    kursf: Decimal                # Exchange rate (luon positive de display)
-    bltxt: str                    # 'SA(GL Document)' - format from BLART + LTEXT
+    blart: str
+    bldat: date | None
+    budat: date | None
+    belnr: str
+    usnam: str
+    waers: str
+    kursf: Decimal
+    bltxt: str
     items: list[DocumentItemData] = field(default_factory=list)
-    # NEW: Flag de template biet co show dau '/' truoc EX-Rate hay khong.
-    # SAP UI convention:
-    #   - True: KURSF raw positive (direct quotation, vd VND 26.26800) → show '/26.26800'
-    #   - False: KURSF raw negative (indirect, vd VND -0.03807) hoac computed (JPY overflow case)
-    #     → show value khong co '/'
     kursf_show_slash: bool = False
     
     @property
     def total_wrbtr(self) -> Decimal:
-        """Tong WRBTR (debit only - giong ABAP)."""
         return sum(
             (it.wrbtr for it in self.items if it.shkzg == 'S'),
             Decimal('0'),
@@ -1087,35 +950,19 @@ class DocumentHeaderData:
     
     @property
     def total_debit(self) -> Decimal:
-        """Tong amount Debit Local."""
         return sum((it.amount_debit for it in self.items), Decimal('0'))
     
     @property
     def total_credit(self) -> Decimal:
-        """Tong amount Credit Local."""
         return sum((it.amount_credit for it in self.items), Decimal('0'))
 
 
 class T003TService:
-    """Service lay text mo ta Document Type."""
-    
     @classmethod
-    def get_doctype_texts(
-        cls, sap_client, spras: str = 'E'
-    ) -> dict[str, str]:
-        """
-        Lay text mo ta cho tat ca Document Types.
+    def get_doctype_texts(cls, sap_client, spras: str = 'E') -> dict[str, str]:
+        from reports.sap_client import query_t003t
         
-        Tuong duong ABAP:
-            SELECT BLART LTEXT FROM T003T WHERE SPRAS = SY-LANGU.
-        
-        Returns:
-            dict {blart: ltext}
-            vd: {'SA': 'G/L account document', 'KR': 'Vendor invoice', ...}
-        """
-        from reports.sap_client import get_t003t_data
-        
-        rows = get_t003t_data(sap_client, spras=spras)
+        rows = query_t003t(sap_client, spras=spras)
         result = {}
         for r in rows:
             blart = r.get('BLART', '').strip()
@@ -1126,36 +973,16 @@ class T003TService:
 
 
 class PartnerNameService:
-    """Service lookup NAME1 cho Customer / Vendor / Asset.
-    
-    Logic theo ABAP ZRFV0004 GET_DOC_DATA:
-        CASE BSEG-KOART.
-            WHEN 'D'.  " Customer
-                SELECT ADRNR FROM KNA1 → ADRC → NAME1
-            WHEN 'K'.  " Vendor
-                SELECT ADRNR FROM LFA1 → ADRC → NAME1
-            WHEN 'A'.  " Asset
-                SELECT TXT50 FROM ANLA
-        ENDCASE.
-    """
+    """Service lookup NAME1 cho Customer / Vendor / Asset."""
     
     @classmethod
-    def get_customer_names(
-        cls, sap_client, kunnr_list: list[str]
-    ) -> dict[str, str]:
-        """
-        Lay NAME1 cho list customers.
-        Logic: KNA1 → ADRNR → ADRC → NAME1
-        
-        Returns: dict {kunnr: name1}
-        """
-        from reports.sap_client import get_kna1_data
+    def get_customer_names(cls, sap_client, kunnr_list: list[str]) -> dict[str, str]:
+        from reports.sap_client import query_kna1
         
         if not kunnr_list:
             return {}
         
-        # Step 1: KNA1 → ADRNR
-        kna1_rows = get_kna1_data(sap_client, kunnr_list)
+        kna1_rows = query_kna1(sap_client, kunnr_list)
         if not kna1_rows:
             return {}
         
@@ -1171,10 +998,8 @@ class PartnerNameService:
         if not adrnr_list:
             return {}
         
-        # Step 2: ADRC → NAME1
         adrc_names = cls._get_adrc_names(sap_client, list(set(adrnr_list)))
         
-        # Step 3: Map kunnr → name
         result = {}
         for kunnr, adrnr in kunnr_to_adrnr.items():
             if adrnr in adrc_names:
@@ -1182,81 +1007,48 @@ class PartnerNameService:
         return result
     
     @classmethod
-    def get_vendor_names(
-        cls, sap_client, lifnr_list: list[str]
-    ) -> dict[str, str]:
-        """Lay NAME1 cho list vendors. Logic: LFA1 → ADRNR → ADRC → NAME1."""
-        from reports.sap_client import get_lfa1_data
+    def get_vendor_names(cls, sap_client, lifnr_list: list[str]) -> dict[str, str]:
+        """
+        LFA1 → ADRNR → ADRC → NAME1.
+        
+        Đơn giản hóa: dùng helper Part D `get_vendor_names()` đã làm sẵn join logic.
+        """
+        # Import với alias để tránh đụng tên với method này
+        from reports.sap_client import get_vendor_names as sap_get_vendor_names
         
         if not lifnr_list:
             return {}
         
-        lfa1_rows = get_lfa1_data(sap_client, lifnr_list)
-        if not lfa1_rows:
-            return {}
-        
-        lifnr_to_adrnr = {}
-        adrnr_list = []
-        for r in lfa1_rows:
-            lifnr = r.get('LIFNR', '').strip()
-            adrnr = r.get('ADRNR', '').strip()
-            if lifnr and adrnr:
-                lifnr_to_adrnr[lifnr] = adrnr
-                adrnr_list.append(adrnr)
-        
-        if not adrnr_list:
-            return {}
-        
-        adrc_names = cls._get_adrc_names(sap_client, list(set(adrnr_list)))
-        
-        result = {}
-        for lifnr, adrnr in lifnr_to_adrnr.items():
-            if adrnr in adrc_names:
-                result[lifnr] = adrc_names[adrnr]
-        return result
+        return sap_get_vendor_names(sap_client, lifnr_list)
     
     @classmethod
     def get_asset_names(
         cls, sap_client, bukrs: str, asset_keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], str]:
-        """
-        Lay TXT50 cho list (ANLN1, ANLN2) tuples.
-        
-        Tuong duong ABAP:
-            SELECT TXT50 FROM ANLA WHERE BUKRS = ... AND ANLN1 = ... AND ANLN2 = ...
-        
-        Returns: dict {(anln1, anln2): txt50}
-        """
-        from reports.sap_client import get_anla_data
+        from reports.sap_client import get_asset_master_names
         
         if not asset_keys:
             return {}
-        return get_anla_data(sap_client, bukrs, asset_keys)
+        return get_asset_master_names(sap_client, bukrs, asset_keys)
     
     @classmethod
-    def _get_adrc_names(
-        cls, sap_client, adrnr_list: list[str]
-    ) -> dict[str, str]:
-        """Lay NAME1 tu ADRC cho list addresses."""
-        from reports.sap_client import WhereConditionBuilder, ADRC_FIELDS
+    def _get_adrc_names(cls, sap_client, adrnr_list: list[str]) -> dict[str, str]:
+        """
+        Lấy NAME1 từ ADRC cho list addresses.
+        
+        Đơn giản hóa: dùng query_adrc() Part C đã batch sẵn.
+        """
+        from reports.sap_client import query_adrc
         
         if not adrnr_list:
             return {}
         
-        builder = WhereConditionBuilder()
-        BATCH = 30
+        all_rows = query_adrc(sap_client, adrnr_list)
         
-        all_rows = []
-        for i in range(0, len(adrnr_list), BATCH):
-            batch = adrnr_list[i:i + BATCH]
-            where = builder.eq('ADDRNUMBER', batch)
-            chunk = sap_client.read_table('ADRC', ADRC_FIELDS, where=where)
-            all_rows.extend(chunk)
-        
-        # Sort by DATE_FROM desc, take latest valid for each ADDRNUMBER
+        # Sort by DATE_FROM desc → pick latest valid per ADDRNUMBER
         all_rows.sort(
             key=lambda r: (r.get('ADDRNUMBER', ''), r.get('DATE_FROM', '')),
-            reverse=True
+            reverse=True,
         )
         
         result = {}
@@ -1270,8 +1062,6 @@ class PartnerNameService:
 
 
 class BKPFService:
-    """Service lay document headers tu BKPF."""
-    
     @classmethod
     def get_documents(
         cls,
@@ -1289,22 +1079,12 @@ class BKPFService:
         usnam_from: str = '',
         usnam_to: str = '',
     ) -> list[dict]:
-        """
-        Lay BKPF documents matching cac filters.
+        from reports.sap_client import query_bkpf_with_filters
         
-        Tuong duong ABAP:
-            SELECT * FROM BKPF WHERE BUKRS = PM_BUKRS AND GJAHR = PM_GJAHR
-                                AND BELNR IN SO_BELNR AND BSTAT = SPACE.
-            CHECK SO_BLART AND SO_BUDAT AND SO_CPUDT AND SO_USNAM.
-        
-        Returns: List[dict] voi BKPF fields.
-        """
-        from reports.sap_client import get_bkpf_data
-        
-        return get_bkpf_data(
-            sap=sap_client,
-            bukrs=bukrs,
-            gjahr=gjahr,
+        return query_bkpf_with_filters(
+            sap_client,
+            bukrs,
+            gjahr,
             belnr_from=belnr_from, belnr_to=belnr_to,
             blart_from=blart_from, blart_to=blart_to,
             budat_from=budat_from, budat_to=budat_to,
@@ -1314,8 +1094,6 @@ class BKPFService:
 
 
 class BSEGService:
-    """Service lay document items tu BSEG."""
-    
     @classmethod
     def get_items(
         cls,
@@ -1324,26 +1102,1174 @@ class BSEGService:
         gjahr: int,
         belnr_list: list[str],
     ) -> list[dict]:
-        """
-        Lay BSEG items cho list documents.
+        from reports.sap_client import query_bseg
         
-        Tuong duong ABAP:
-            SELECT * FROM BSEG WHERE BUKRS = PM_BUKRS
-                                AND GJAHR = PM_GJAHR
-                                AND BELNR IN SO_BELNR.
-        """
-        from reports.sap_client import get_bseg_data
-        
-        return get_bseg_data(
-            sap=sap_client,
-            bukrs=bukrs,
-            gjahr=gjahr,
+        return query_bseg(
+            sap_client,
+            bukrs,
+            str(gjahr),
             belnr_list=belnr_list,
         )
 
 
+# =============================================================================
+# 12. GLT0 (RAW), BSIS, SKB1 SERVICES (cho ZFV0005 - Bankroll Status)
+# =============================================================================
+#
+# Cac service nay expose raw rows tu RFC voi conversion don gian (list -> dict).
+# KHAC voi GLT0Aggregator: GLT0Aggregator cache + tinh AccountBalance,
+# GLT0Service chi tra ve raw rows de caller iterate voi custom logic.
+
+class GLT0Service:
+    """
+    Direct GLT0 query - tra ve raw rows (Decimal-parsed).
+    
+    Dung cho report can iterate GLT0 voi custom logic (pattern matching,
+    period range sum tu month begin, ...). Cac report can balance aggregation
+    per-account thi dung GLT0Aggregator.
+    
+    Dung boi: ZFV0005 (Bankroll Status month-begin balance)
+    """
+    
+    @staticmethod
+    def get_rows(
+        sap_client,
+        bukrs: str,
+        fiscal_year: int,
+        rldnr: str = '00',
+        rrcty: str = '0',
+        rvers: str = '001',
+        rpmax: str = '016',
+        business_areas: list[str] | None = None,
+        currency: str = '',
+    ) -> list[dict]:
+        """
+        Lay raw GLT0 rows. TSLVT/HSLVT/TSL01..16/HSL01..16 da duoc parse Decimal.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            fiscal_year: Fiscal year (int)
+            rldnr: Ledger (default '00')
+            rrcty: Record Type (default '0')
+            rvers: Version (default '001')
+            rpmax: Max period (default '016')
+            business_areas: Filter business areas (optional)
+            currency: Filter currency (optional)
+        
+        Returns:
+            list[dict] voi cac fields chuan cua GLT0 (RACCT, RTCUR, RBUSA,
+            HSLVT, TSLVT, HSL01..16, TSL01..16, ...).
+        """
+        from reports.sap_client import query_glt0
+        return query_glt0(
+            sap=sap_client,
+            bukrs=bukrs,
+            fiscal_year=fiscal_year,
+            rldnr=rldnr,
+            rrcty=rrcty,
+            rvers=rvers,
+            rpmax=rpmax,
+            business_areas=business_areas,
+            currency=currency,
+        )
+
+
+class BSISService:
+    """
+    BSIS (Accounting: Secondary Index for G/L Accounts) - open items.
+    
+    Dung boi: ZFV0005 (Bankroll Status transactions trong period)
+    """
+    
+    @staticmethod
+    def get_open_items(
+        sap_client,
+        bukrs_list: list[str],
+        hkont_patterns: list[str] | None = None,
+        budat_from: str | None = None,
+        budat_to: str | None = None,
+    ) -> list[dict]:
+        """
+        Lay BSIS open items theo filter.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs_list: List Company Codes
+            hkont_patterns: List HKONT patterns (SAP wildcard, vd '111%')
+            budat_from: Posting date from (YYYYMMDD)
+            budat_to: Posting date to (YYYYMMDD)
+        
+        Returns:
+            list[dict] BSIS rows raw (caller tu filter range).
+        """
+        from reports.sap_client import query_bsis
+        return query_bsis(
+            sap=sap_client,
+            bukrs_list=bukrs_list,
+            hkont_patterns=hkont_patterns,
+            budat_from=budat_from,
+            budat_to=budat_to,
+        )
+
+
+class SKB1Service:
+    """
+    SKB1 (G/L Account at Company Code level) - account currency lookup.
+    
+    Dung boi: ZFV0005 (Bankroll Status account currency mapping)
+    """
+    
+    @staticmethod
+    def get_account_currencies(
+        sap_client,
+        bukrs: str,
+        saknr_list: list[str],
+    ) -> dict[str, str]:
+        """
+        Lay currency cua moi G/L account o muc Company Code.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            saknr_list: List G/L account numbers
+        
+        Returns:
+            dict {SAKNR: WAERS}
+        """
+        if not saknr_list:
+            return {}
+        from reports.sap_client import query_skb1
+        rows = query_skb1(sap_client, bukrs, saknr_list)
+        result: dict[str, str] = {}
+        for r in rows:
+            saknr = (r.get('SAKNR', '') or '').strip()
+            waers = (r.get('WAERS', '') or '').strip()
+            if saknr:
+                result[saknr] = waers
+        return result
+
+
+# =============================================================================
+# 13. SKA1 BILKT + ONRKS/COSP/COSS/CSKT - CCA SERVICES (cho ZFV0010)
+# =============================================================================
+#
+# Service nhom Cost Center Accounting:
+#   - BilanzKontoService: convert G/L Account -> Group Account (Bilanz Konto)
+#   - CostObjectService: Cost Object (ONRKS), Actual Costs (COSP/COSS),
+#                        Cost Center Texts (CSKT)
+
+class BilanzKontoService:
+    """
+    SKA1 (G/L Master) - Bilanz Konto (Group Account) mapping.
+    
+    Bilanz Konto la group account dung trong financial statement reporting.
+    SAP map G/L account chi tiet (SAKNR) -> group account (BILKT) qua SKA1.
+    
+    Dung boi: ZFV0010 (CCA), ZFV0011 (PCA), ZFV0012 (PC Inc/Dec)
+    """
+    
+    @staticmethod
+    def get_bilkt_map(
+        sap_client,
+        ktopl: str,
+        saknr_list: list[str],
+    ) -> dict[str, str]:
+        """
+        Map G/L Account (SAKNR) -> Bilanz Konto (BILKT).
+        
+        Args:
+            sap_client: SAPClient instance
+            ktopl: Chart of Accounts
+            saknr_list: List G/L account numbers
+        
+        Returns:
+            dict {SAKNR: BILKT}. Neu account khong co BILKT thi key skip.
+        """
+        if not saknr_list:
+            return {}
+        from reports.sap_client import get_ska1_bilkt
+        return get_ska1_bilkt(sap_client, ktopl, saknr_list)
+
+
+class CostObjectService:
+    """
+    Cost Center Accounting (CCA) services:
+      - ONRKS: Cost Object (OBJNR) -> Cost Center (KOSTL) mapping
+      - COSP: External actual costs (postings tu FI)
+      - COSS: Internal actual costs (allocations, settlements)
+      - CSKT: Cost Center texts
+    
+    Dung boi: ZFV0010 (Expense Detail CCA)
+    """
+    
+    @staticmethod
+    def get_objnr_to_kostl(
+        sap_client,
+        kokrs: str,
+        kostl_from: str = '',
+        kostl_to: str = '',
+    ) -> dict[str, str]:
+        """
+        Build map OBJNR -> KOSTL tu ONRKS.
+        
+        ONRKS la mapping table giua internal Cost Object Number (OBJNR) va
+        Cost Center (KOSTL). Reports can join OBJNR (tu COSP/COSS) sang KOSTL
+        de hien thi dung Cost Center.
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area
+            kostl_from: Cost Center filter from (optional)
+            kostl_to: Cost Center filter to (optional)
+        
+        Returns:
+            dict {OBJNR: KOSTL}
+        """
+        from reports.sap_client import query_onrks
+        rows = query_onrks(
+            sap=sap_client,
+            kokrs=kokrs,
+            kostl_from=kostl_from,
+            kostl_to=kostl_to,
+        )
+        result: dict[str, str] = {}
+        for r in rows:
+            objnr = (r.get('OBJNR', '') or '').strip()
+            kostl = (r.get('KOSTL', '') or '').strip()
+            if objnr and kostl:
+                result[objnr] = kostl
+        return result
+    
+    @staticmethod
+    def get_actual_costs_external(
+        sap_client,
+        objnr_list: list[str],
+        gjahr: str,
+        lednr: str = '00',
+        wrttp: str = '04',
+        versn: str = '000',
+        vrgng: str = 'COIN',
+    ) -> list[dict]:
+        """
+        Get COSP (External postings - actual costs from FI).
+        
+        VRGNG='COIN' la default cho External postings.
+        WKG001..WKG012 (period amounts) da duoc parse Decimal.
+        
+        Args:
+            sap_client: SAPClient instance
+            objnr_list: List Cost Object Numbers
+            gjahr: Fiscal year
+            lednr/wrttp/versn/vrgng: Standard CO filter params
+        
+        Returns:
+            list[dict] raw COSP rows (caller iterate de aggregate)
+        """
+        if not objnr_list:
+            return []
+        from reports.sap_client import query_cosp
+        return query_cosp(
+            sap=sap_client,
+            objnr_list=objnr_list,
+            gjahr=gjahr,
+            lednr=lednr, wrttp=wrttp,
+            versn=versn, vrgng=vrgng,
+        )
+    
+    @staticmethod
+    def get_actual_costs_internal(
+        sap_client,
+        objnr_list: list[str],
+        gjahr: str,
+        lednr: str = '00',
+        wrttp: str = '04',
+        versn: str = '000',
+        vrgng: str = 'RKIV',
+    ) -> list[dict]:
+        """
+        Get COSS (Internal postings - allocations/settlements).
+        
+        VRGNG='RKIV' la default cho Internal postings.
+        WKG001..WKG012 (period amounts) da duoc parse Decimal.
+        
+        Args:
+            sap_client: SAPClient instance
+            objnr_list: List Cost Object Numbers
+            gjahr: Fiscal year
+            lednr/wrttp/versn/vrgng: Standard CO filter params
+        
+        Returns:
+            list[dict] raw COSS rows
+        """
+        if not objnr_list:
+            return []
+        from reports.sap_client import query_coss
+        return query_coss(
+            sap=sap_client,
+            objnr_list=objnr_list,
+            gjahr=gjahr,
+            lednr=lednr, wrttp=wrttp,
+            versn=versn, vrgng=vrgng,
+        )
+    
+    @staticmethod
+    def get_cost_center_texts(
+        sap_client,
+        kokrs: str,
+        kostl_list: list[str],
+        datbi_min: str = '',
+        spras: str = 'E',
+    ) -> list[dict]:
+        """
+        Get CSKT (Cost Center Texts).
+        
+        CSKT co the co nhieu records cho 1 KOSTL (different DATBI validity).
+        Tra ve raw rows; caller tu sort/dedup theo DATBI desc neu can lay latest.
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area
+            kostl_list: List Cost Centers
+            datbi_min: Validity end date filter (YYYYMMDD)
+            spras: Language (default 'E')
+        
+        Returns:
+            list[dict] raw CSKT rows voi fields KOSTL, KTEXT, DATBI, ...
+        """
+        if not kostl_list:
+            return []
+        from reports.sap_client import query_cskt
+        return query_cskt(
+            sap=sap_client,
+            kokrs=kokrs,
+            kostl_list=kostl_list,
+            datbi_min=datbi_min,
+            spras=spras,
+        )
+
+
+# =============================================================================
+# 14. GLPCT (PCA) + CEPCT - PROFIT CENTER SERVICES (cho ZFV0011, ZFV0012)
+# =============================================================================
+#
+# Service nhom Profit Center Accounting (EC-PCA):
+#   - GLPCT: Profit Center P&L Totals
+#   - CEPCT: Profit Center Texts
+#
+# Batch 3 (ZFV0011): get_pca_summed, get_texts
+# Batch 4 (ZFV0012) se mo rong them: get_full_summed, get_hierarchy, get_kokrs, ...
+
+class ProfitCenterService:
+    """
+    EC-PCA (Profit Center Accounting) services.
+    
+    Methods cho ZFV0011 (PCA Expense Detail):
+      - get_pca_summed: GLPCT PCA-summed (HSL only, theo period range)
+      - get_texts: CEPCT raw rows (caller tu dedup theo DATBI)
+    
+    Methods cho ZFV0012 (PC Inc/Dec):
+      - get_kokrs_for_bukrs: TKA02 lookup
+      - get_hierarchy: Profit Center Group hierarchy (set tables)
+      - get_full_summed: GLPCT full (HSL + MSL, voi STAGR bug fix)
+      - get_centers_in_kokrs: CEPC master records cho KOKRS + validity period
+    
+    Dung boi: ZFV0011, ZFV0012
+    """
+    
+    # -------------------------------------------------------------------------
+    # ZFV0011 methods (Batch 3)
+    # -------------------------------------------------------------------------
+    
+    @staticmethod
+    def get_pca_summed(
+        sap_client,
+        kokrs: str,
+        gjahr: str,
+        monat_from: int,
+        monat_to: int,
+        prctr_from: str = '',
+        prctr_to: str = '',
+        rldnr: str = '8A',
+        rrcty: str = '0',
+        rvers: str = '000',
+        rpmax: str = '016',
+        hoart_from: str = '',
+        hoart_to: str = '',
+    ) -> list[dict]:
+        """
+        GLPCT PCA-summed: load GLPCT + sum HSL01..HSL[period] in range.
+        
+        Filter RHOART range (cost element category) Python-side.
+        Returns aggregated records voi RPRCTR, RACCT, RHOART, AMOUNT (Decimal).
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area
+            gjahr: Fiscal year
+            monat_from/monat_to: Period range (1-16, will sum HSL{period:02d})
+            prctr_from/prctr_to: Profit Center range filter
+            rldnr/rrcty/rvers/rpmax: Standard GLPCT ledger params
+            hoart_from/hoart_to: RHOART (cost element category) range filter
+        
+        Returns:
+            list[dict] voi keys RPRCTR, RACCT, RHOART, AMOUNT
+        """
+        from reports.sap_client import get_glpct_pca_summed
+        return get_glpct_pca_summed(
+            sap=sap_client,
+            kokrs=kokrs,
+            gjahr=gjahr,
+            monat_from=monat_from,
+            monat_to=monat_to,
+            prctr_from=prctr_from,
+            prctr_to=prctr_to,
+            rldnr=rldnr,
+            rrcty=rrcty,
+            rvers=rvers,
+            rpmax=rpmax,
+            hoart_from=hoart_from,
+            hoart_to=hoart_to,
+        )
+    
+    @staticmethod
+    def get_texts(
+        sap_client,
+        kokrs: str,
+        prctr_list: list[str],
+        datbi_min: str = '',
+        spras: str = 'E',
+    ) -> list[dict]:
+        """
+        Get CEPCT (Profit Center Texts).
+        
+        CEPCT co the co nhieu records cho 1 PRCTR (different DATBI validity).
+        Tra ve raw rows; caller tu sort/dedup theo DATBI desc neu can lay latest.
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area
+            prctr_list: List Profit Centers
+            datbi_min: Validity end date filter (YYYYMMDD)
+            spras: Language (default 'E')
+        
+        Returns:
+            list[dict] raw CEPCT rows voi fields PRCTR, KTEXT, DATBI, ...
+        """
+        if not prctr_list:
+            return []
+        from reports.sap_client import query_cepct
+        return query_cepct(
+            sap=sap_client,
+            kokrs=kokrs,
+            prctr_list=prctr_list,
+            datbi_min=datbi_min,
+            spras=spras,
+        )
+    
+    # -------------------------------------------------------------------------
+    # ZFV0012 methods (Batch 4)
+    # -------------------------------------------------------------------------
+    
+    @staticmethod
+    def get_kokrs_for_bukrs(sap_client, bukrs: str) -> str:
+        """
+        Lookup KOKRS (Controlling Area) cho 1 BUKRS qua TKA02.
+        
+        V010 specific: KOKRS = BUKRS = 'V010' nhung function nay van check
+        de support multi-company scenario.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+        
+        Returns:
+            KOKRS string (rong neu khong tim thay)
+        """
+        from reports.sap_client import get_tka02_kokrs
+        return get_tka02_kokrs(sap_client, bukrs)
+    
+    @staticmethod
+    def get_hierarchy(
+        sap_client,
+        kokrs: str,
+        setname: str,
+        setclass: str,
+        spras: str = 'E',
+    ) -> dict:
+        """
+        Load Profit Center Group hierarchy tu set tables (SETHEADERT/SETNODE/SETLEAF).
+        
+        Hierarchy duoc dung de duyet cay PC groups (vd PCV -> child groups -> leaf PCs).
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area (la SUBCLASS trong set tables)
+            setname: Top set name (vd 'PCV')
+            setclass: Set class (vd '0106' cho PC Group)
+            spras: Language (default 'E')
+        
+        Returns:
+            dict {
+                'descriptions': {SETNAME: SETTEXT},
+                'children': {parent_setname: [child_setname, ...]},
+                'leaves': {parent_setname: [leaf_value, ...]},
+            }
+        """
+        from reports.sap_client import load_profit_center_hierarchy
+        return load_profit_center_hierarchy(
+            sap=sap_client,
+            kokrs=kokrs,
+            setname=setname,
+            setclass=setclass,
+            spras=spras,
+        )
+    
+    @staticmethod
+    def get_full_summed(
+        sap_client,
+        kokrs: str,
+        bukrs: str,
+        gjahr: str,
+        monat_from: int,
+        monat_to: int,
+        rldnr: str = '8A',
+        rrcty: str = '0',
+        rvers: str = '000',
+        stagr: str = 'A000',
+    ) -> list[dict]:
+        """
+        GLPCT full-summed: load GLPCT voi CA HSL lan MSL fields.
+        
+        Khac voi get_pca_summed (HSL only): function nay load ca HSL (accounting
+        amount) lan MSL (production quantity). ZFV0012 can ca 2:
+          - STAGR='A000': MSL chua production quantity (row Production Amount)
+          - STAGR='' or khac: HSL chua accounting amount (cac row Account Group)
+        
+        IMPORTANT: Da fix bug STAGR filter. Tham so `stagr` o day la marker code
+        de caller phan biet records sau khi load (KHONG dung lam SAP WHERE filter).
+        Internally, query_glpct se load TAT CA STAGR; caller distinguish theo
+        STAGR field trong return data.
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area
+            bukrs: Company Code
+            gjahr: Fiscal year
+            monat_from/monat_to: Period range (1-16)
+            rldnr/rrcty/rvers: Ledger params
+            stagr: Production STAGR marker (default 'A000')
+        
+        Returns:
+            list[dict] voi keys RBUKRS, RPRCTR, KOKRS, RACCT, STAGR,
+            AMOUNT_HSL (Decimal), AMOUNT_MSL (Decimal)
+        """
+        from reports.sap_client import get_glpct_full_summed
+        return get_glpct_full_summed(
+            sap=sap_client,
+            kokrs=kokrs,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            monat_from=monat_from,
+            monat_to=monat_to,
+            rldnr=rldnr,
+            rrcty=rrcty,
+            rvers=rvers,
+            stagr=stagr,
+        )
+    
+    @staticmethod
+    def get_centers_in_kokrs(
+        sap_client,
+        kokrs: str,
+        valid_from: str,
+        valid_to: str,
+    ) -> list[dict]:
+        """
+        Load tat ca CEPC (Profit Center master) records trong KOKRS valid trong period.
+        
+        Dung de discover all PCs co data trong validity range (vd: 1 fiscal year),
+        bao gom ca cac PC chua xuat hien trong GLPCT (legacy/inactive PCs).
+        
+        Args:
+            sap_client: SAPClient instance
+            kokrs: Controlling Area
+            valid_from: Validity start (YYYYMMDD)
+            valid_to: Validity end (YYYYMMDD)
+        
+        Returns:
+            list[dict] CEPC rows voi PRCTR, DATAB, DATBI, ...
+        """
+        from reports.sap_client import get_cepc_for_groups
+        return get_cepc_for_groups(
+            sap=sap_client,
+            kokrs=kokrs,
+            valid_from=valid_from,
+            valid_to=valid_to,
+        )
+
+
+# =============================================================================
+# 15. ASSET SERVICES (cho ZFV0007 - Fixed Asset Dep, ZFV0015 - Asset Proof)
+# =============================================================================
+#
+# Service nhom Asset Accounting (FI-AA):
+#   - AssetMasterService: Master data (ANLA, ANLB, ANLV, ANLZ, T093B, vendor names)
+#   - AssetTransactionService: Transactional data (ANLC, ANLP, ANLBZW)
+#   - EvalGroupTextService: T087T eval group texts
+#
+# Cac service nay encapsulate:
+#   - probe_optional logic (V010 missing fields trong ANLA)
+#   - latest BDATU filtering (ANLV, ANLB, ANLZ)
+#   - dict conversion (list -> keyed dict)
+#   - BZWPRZ integer recovery (ANLBZW - V010 RFC truncation workaround)
+
+class AssetMasterService:
+    """
+    Asset Master Data services - read-only master tables.
+    
+    Methods:
+      - get_currencies: T093B currency per dep area
+      - get_assets: ANLA master records (with probe_optional cho V010)
+      - get_depreciation_terms: ANLB latest BDATU per (ANLN1, ANLN2, AFABE)
+      - get_insurance: ANLV latest BDATU per (ANLN1, ANLN2)
+      - get_time_dep_allocation: ANLZ latest per (ANLN1, ANLN2) - Cost Center, Location, Room
+      - get_vendor_names: LFA1 + ADRC join cho vendor names
+    
+    Dung boi: ZFV0007 (Fixed Asset Dep), ZFV0015 (Asset Proof)
+    """
+    
+    @staticmethod
+    def get_currencies(
+        sap_client,
+        bukrs: str,
+        afabe_list: list[str] | None = None,
+    ) -> dict[str, str]:
+        """
+        T093B - currency per depreciation area.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            afabe_list: Filter dep areas (optional, vd ['01', '30'])
+        
+        Returns:
+            dict {AFABE: WAERS}
+        """
+        from reports.sap_client import query_t093b
+        rows = query_t093b(sap_client, bukrs=bukrs, afabe_list=afabe_list)
+        return {
+            (r.get('AFABE', '') or '').strip(): (r.get('WAERS', '') or '').strip()
+            for r in rows
+            if (r.get('AFABE', '') or '').strip()
+        }
+    
+    @staticmethod
+    def get_assets(
+        sap_client,
+        bukrs: str,
+        fields: list[str],
+        probe_optional: bool = True,
+        anln1_list: list[str] | None = None,
+        anlkl_list: list[str] | None = None,
+    ) -> list[dict]:
+        """
+        ANLA - asset master records (raw rows).
+        
+        Caller can pass `fields` list de specify columns needed. Khi 
+        `probe_optional=True`, service se probe optional fields (V010 missing).
+        Khi field khong ton tai, value se la empty string.
+        
+        Caller tu filter SELECT-OPTIONS (ANLN1/ANLN2/ANLKL/LIFNR ranges)
+        Python-side neu can (varies per report).
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            fields: List fields can lay (vd ['BUKRS','ANLN1','ANLN2','TXT50','KOSTL'])
+            probe_optional: Probe field-by-field neu V010 missing fields (default True)
+            anln1_list: Filter ANLN1 SAP-side (optional)
+            anlkl_list: Filter ANLKL SAP-side (optional)
+        
+        Returns:
+            list[dict] raw ANLA rows
+        """
+        from reports.sap_client import query_anla
+        return query_anla(
+            sap_client,
+            fields=fields,
+            bukrs=bukrs,
+            anln1_list=anln1_list,
+            anlkl_list=anlkl_list,
+            probe_optional=probe_optional,
+        )
+    
+    @staticmethod
+    def get_depreciation_terms(
+        sap_client,
+        bukrs: str,
+        afabe_list: list[str] | None = None,
+        fields: list[str] | None = None,
+    ) -> dict[tuple, dict]:
+        """
+        ANLB - depreciation terms, latest BDATU per (ANLN1, ANLN2, AFABE).
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            afabe_list: Filter dep areas (vd ['01', '30'])
+            fields: Override fields (default ANLB_FIELDS_DEFAULT)
+        
+        Returns:
+            dict {(ANLN1, ANLN2, AFABE): latest_row}
+        """
+        from reports.sap_client import query_anlb
+        return query_anlb(
+            sap_client,
+            bukrs=bukrs,
+            afabe_list=afabe_list,
+            fields=fields,
+            latest_only=True,
+        )
+    
+    @staticmethod
+    def get_insurance(
+        sap_client,
+        bukrs: str,
+        fields: list[str] | None = None,
+    ) -> dict[tuple, dict]:
+        """
+        ANLV - asset insurance, latest BDATU per (ANLN1, ANLN2).
+        
+        ANLV co BDATU field cho thoi han hieu luc. Service tu loc latest record
+        per asset.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            fields: Override fields (default ['BUKRS','ANLN1','ANLN2','VSART','BDATU'])
+        
+        Returns:
+            dict {(ANLN1, ANLN2): latest_row}
+        """
+        from reports.sap_client import query_anlv, _filter_latest_by_bdatu
+        if fields is None:
+            fields = ['BUKRS', 'ANLN1', 'ANLN2', 'VSART', 'BDATU']
+        rows = query_anlv(sap_client, bukrs=bukrs, fields=fields)
+        return _filter_latest_by_bdatu(rows, ['ANLN1', 'ANLN2'], 'BDATU')
+    
+    @staticmethod
+    def get_time_dep_allocation(
+        sap_client,
+        bukrs: str,
+        fields: list[str] | None = None,
+    ) -> dict[tuple, dict]:
+        """
+        ANLZ - time-dependent allocation (Cost Center, Location, Room).
+        
+        Trong V010 S/4HANA, cac fields KOSTL/STORT/RAUMN nam o ANLZ chu khong phai
+        ANLA. Service tu loc latest BDATU per (ANLN1, ANLN2).
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            fields: Override fields (default cua query_anlz)
+        
+        Returns:
+            dict {(ANLN1, ANLN2): latest_row}
+        """
+        from reports.sap_client import query_anlz
+        return query_anlz(
+            sap_client,
+            bukrs=bukrs,
+            fields=fields,
+            latest_only=True,
+        )
+    
+    @staticmethod
+    def get_vendor_names(
+        sap_client,
+        lifnr_list: list[str],
+    ) -> dict[str, str]:
+        """
+        Map LIFNR -> NAME1 qua LFA1 + ADRC (latest DATE_FROM per ADDRNUMBER).
+        
+        Args:
+            sap_client: SAPClient instance
+            lifnr_list: List vendor numbers
+        
+        Returns:
+            dict {LIFNR: NAME1}
+        """
+        if not lifnr_list:
+            return {}
+        from reports.sap_client import get_vendor_names
+        return get_vendor_names(sap_client, lifnr_list)
+
+
+class AssetTransactionService:
+    """
+    Asset Transaction services - period values for assets.
+    
+    Methods:
+      - get_cumulative_values: ANLC (Yearly cumulative balance per dep area)
+      - get_monthly_depreciation: ANLP (Monthly depreciation per period)
+      - get_base_value_pct: ANLBZW with BZWPRZ integer recovery
+    
+    Dung boi: ZFV0007 (Fixed Asset Dep)
+    """
+    
+    @staticmethod
+    def get_cumulative_values(
+        sap_client,
+        bukrs: str,
+        gjahr: str,
+        afabe_list: list[str],
+        fields: list[str] | None = None,
+    ) -> dict[tuple, dict]:
+        """
+        ANLC - asset values for fiscal year.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            gjahr: Fiscal year
+            afabe_list: List dep areas (vd ['01', '30'])
+            fields: Override fields (default in query_anlc)
+        
+        Returns:
+            dict {(ANLN1, ANLN2, AFABE): row}
+            Cac amount fields da duoc parse Decimal.
+        """
+        from reports.sap_client import query_anlc
+        rows = query_anlc(
+            sap_client,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            afabe_list=afabe_list,
+            fields=fields,
+            parse_amounts=True,
+        )
+        result: dict[tuple, dict] = {}
+        for r in rows:
+            key = (
+                (r.get('ANLN1', '') or '').strip(),
+                (r.get('ANLN2', '') or '').strip(),
+                (r.get('AFABE', '') or '').strip(),
+            )
+            if key[0]:
+                result[key] = r
+        return result
+    
+    @staticmethod
+    def get_monthly_depreciation(
+        sap_client,
+        bukrs: str,
+        gjahr: str,
+        period,  # int hoac str
+        afaber_list: list[str],
+        afbnr: str = '01',
+        fields: list[str] | None = None,
+    ) -> dict[tuple, dict]:
+        """
+        ANLP - monthly depreciation values per period.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            gjahr: Fiscal year
+            period: Period (int 1-12 hoac str)
+            afaber_list: List dep areas (vd ['01', '30'])
+            afbnr: AFA dep run number (default '01')
+            fields: Override fields
+        
+        Returns:
+            dict {(ANLN1, ANLN2, AFABER, PERAF): row}
+            Cac amount fields da duoc parse Decimal.
+        """
+        from reports.sap_client import query_anlp
+        rows = query_anlp(
+            sap_client,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            period=str(period),
+            afaber_list=afaber_list,
+            afbnr=afbnr,
+            fields=fields,
+            parse_amounts=True,
+        )
+        result: dict[tuple, dict] = {}
+        for r in rows:
+            key = (
+                (r.get('ANLN1', '') or '').strip(),
+                (r.get('ANLN2', '') or '').strip(),
+                (r.get('AFABER', '') or '').strip(),
+                (r.get('PERAF', '') or '').strip(),
+            )
+            if key[0]:
+                result[key] = r
+        return result
+    
+    @staticmethod
+    def get_base_value_pct(
+        sap_client,
+        bukrs: str,
+        afabe: str,
+        bgjahr: str = '9999',
+    ) -> dict[tuple, dict]:
+        """
+        ANLBZW - base value percentage per asset.
+        
+        IMPORTANT: Function nay encapsulate BZWPRZ integer recovery workaround.
+        Trong V010, RFC RFC_READ_TABLE truncate BZWPRZ -> sap_client function da
+        implement positional merge fallback via single read_table call (fixed bug
+        BZWPRZ misalignment).
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            afabe: Depreciation area
+            bgjahr: Begin fiscal year (default '9999' = all years)
+        
+        Returns:
+            dict by key (varies - see query_anlbzw return type)
+        """
+        from reports.sap_client import query_anlbzw
+        return query_anlbzw(
+            sap_client,
+            bukrs=bukrs,
+            afabe=afabe,
+            bgjahr=bgjahr,
+        )
+    
+    # -------------------------------------------------------------------------
+    # ZFV0015 methods (Batch 6) - Asset Document Trace
+    # -------------------------------------------------------------------------
+    
+    @staticmethod
+    def get_doc_headers(
+        sap_client,
+        bukrs: str,
+        gjahr: str,
+        monat: str | None = None,
+        fields: list[str] | None = None,
+    ) -> list[dict]:
+        """
+        ANEK - Asset Document Header.
+        
+        Mỗi posting len asset tao 1 ANEK record. Field key:
+        (BUKRS, ANLN1, ANLN2, GJAHR, LNRAN). BUDAT/BLDAT/BZDAT la posting dates.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            gjahr: Fiscal year
+            monat: Period filter (optional). NOTE: thuong load ALL year (no monat
+                   filter) vi BUDAT co the khac MONAT cua transaction.
+            fields: Override fields (default ANEK_FIELDS_CORE)
+        
+        Returns:
+            list[dict] ANEK rows
+        """
+        from reports.sap_client import query_anek
+        return query_anek(
+            sap_client,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            monat=monat,
+            fields=fields,
+            probe_optional=True,
+        )
+    
+    @staticmethod
+    def get_posting_values(
+        sap_client,
+        bukrs: str,
+        gjahr: str,
+        afabe_list: list[str] | None = None,
+    ) -> list[dict]:
+        """
+        ANEPV - Asset Document Posting Values (per dep area).
+        
+        ANEPV chua amount (ANBTR) va depreciation impact (NAFAV) per area per
+        transaction. Caller iterate de build transaction list.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            gjahr: Fiscal year
+            afabe_list: Filter dep areas (vd ['01', '30'])
+        
+        Returns:
+            list[dict] ANEPV rows voi BUKRS, ANLN1, ANLN2, GJAHR, LNRAN,
+            AFABE, ANBTR, NAFAV, BWASL, BELNR, BZDAT, ...
+        """
+        from reports.sap_client import get_anepv_data
+        return get_anepv_data(
+            sap_client,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            afabe_list=afabe_list,
+        )
+    
+    @staticmethod
+    def get_transaction_types(
+        sap_client,
+        spras: str = 'E',
+    ) -> dict[str, str]:
+        """
+        TABWT - Asset Transaction Type texts.
+        
+        Map BWASL (transaction type code, vd '100', '210', '341') -> BTXT (text mo ta).
+        Service tra ve dict da build san.
+        
+        Args:
+            sap_client: SAPClient instance
+            spras: Language (default 'E')
+        
+        Returns:
+            dict {BWASL: BTXT}
+        """
+        from reports.sap_client import query_tabwt
+        rows = query_tabwt(sap_client, spras=spras)
+        result: dict[str, str] = {}
+        for r in rows:
+            bwasl = (r.get('BWASL', '') or '').strip()
+            btxt = (r.get('BTXT', '') or '').strip()
+            if bwasl and bwasl not in result:
+                result[bwasl] = btxt
+        return result
+    
+    @staticmethod
+    def get_reverse_docs(
+        sap_client,
+        bukrs: str,
+        gjahr: str,
+        belnr_list: list[str],
+    ) -> dict[str, str]:
+        """
+        BKPF - lookup reverse document (STBLG) cho list FI document numbers.
+        
+        Used by ZFV0015 de show reversal info trong proof list.
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            gjahr: Fiscal year
+            belnr_list: List FI document numbers to check
+        
+        Returns:
+            dict {BELNR: STBLG} - chi co entries cua docs co STBLG (reversed)
+        """
+        if not belnr_list:
+            return {}
+        from reports.sap_client import get_bkpf_reverse_docs
+        return get_bkpf_reverse_docs(
+            sap_client,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            belnr_list=belnr_list,
+        )
+    
+    @staticmethod
+    def get_fi_doc_map(
+        sap_client,
+        bukrs: str,
+        gjahr: str,
+        anln1_list: list[str],
+    ) -> dict[tuple, str]:
+        """
+        BSEG - map asset (ANLN1, ANLN2, BWASL) -> FI document number.
+        
+        V010 S/4HANA: ANEK.BELNR va ANEP.BELNR la internal asset doc number.
+        FI doc that su nam trong BSEG (link qua ANLN1+ANLN2). Service lookup
+        BSEG de resolve FI doc number cho proof list display.
+        
+        Tien hanh sau khi loc danh sach ANLN1 (chi assets thuc su can lookup).
+        
+        Args:
+            sap_client: SAPClient instance
+            bukrs: Company Code
+            gjahr: Fiscal year
+            anln1_list: List asset numbers (ANLN1) need FI doc resolve
+        
+        Returns:
+            dict voi 2 levels of keys:
+              - (ANLN1, ANLN2, BWASL): FI BELNR (specific match)
+              - (ANLN1, ANLN2): FI BELNR (general fallback)
+        """
+        if not anln1_list:
+            return {}
+        from reports.sap_client import get_bseg_asset_fi_docs
+        return get_bseg_asset_fi_docs(
+            sap_client,
+            bukrs=bukrs,
+            gjahr=gjahr,
+            anln1_list=anln1_list,
+        )
+
+
+class EvalGroupTextService:
+    """
+    T087T - Evaluation Group text lookup.
+    
+    Eval groups (ORDxx) la categorization fields trong asset master.
+    Mỗi ORD co list of possible values + short text mapping.
+    
+    Dung boi: ZFV0007 (Fixed Asset Dep)
+    """
+    
+    @staticmethod
+    def get_texts(
+        sap_client,
+        ordnr: str,
+        spras: str = 'E',
+    ) -> dict[str, str]:
+        """
+        T087T - text mapping for one evaluation group number.
+        
+        Args:
+            sap_client: SAPClient instance
+            ordnr: Eval group number (vd '3' cho ORD43, '1' cho ORD41)
+            spras: Language (default 'E')
+        
+        Returns:
+            dict {EVAL_GRP_VALUE: SHORT_TEXT}
+        """
+        from reports.sap_client import query_t087t
+        return query_t087t(sap_client, ordnr=ordnr, spras=spras)
+
+
+# =============================================================================
+# UTILITY FUNCTIONS
+# =============================================================================
+
+def parse_decimal(value) -> Decimal:
+    """
+    Convert SAP numeric value (str, int, float, None) sang Decimal.
+    
+    Handle gracefully:
+      - None, '' -> Decimal('0')
+      - Trailing minus '123-' -> Decimal('-123')
+      - Invalid input -> Decimal('0') (khong raise)
+    
+    Replicate behavior cua sap_client._parse_decimal (private helper).
+    """
+    if value is None or value == '':
+        return Decimal('0')
+    try:
+        s = str(value).strip()
+        if not s:
+            return Decimal('0')
+        # SAP trailing minus convention
+        if s.endswith('-'):
+            s = '-' + s[:-1]
+        return Decimal(s)
+    except Exception:
+        return Decimal('0')
+
+
 def parse_sap_date(date_str: str) -> date | None:
-    """Parse SAP date YYYYMMDD → date object."""
     if not date_str or len(date_str.strip()) != 8:
         return None
     try:
@@ -1354,7 +2280,6 @@ def parse_sap_date(date_str: str) -> date | None:
 
 
 def date_to_sap_str(d) -> str:
-    """Convert date object → SAP YYYYMMDD."""
     if d is None:
         return ''
     return d.strftime('%Y%m%d')

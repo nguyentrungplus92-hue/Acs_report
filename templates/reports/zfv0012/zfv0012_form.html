@@ -4,49 +4,66 @@
 
 {% block extra_head %}
 <style>
-  .form-row { margin-bottom: 12px; }
+  .form-row { margin-bottom: 10px; }
   .form-row label { display: inline-block; width: 220px; font-weight: 600; vertical-align: top; }
-  .form-row input[type="text"], 
+  .form-row input[type="text"],
   .form-row input[type="number"],
   .form-row select {
     padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
     width: 200px; font-family: 'Segoe UI', Tahoma, sans-serif;
     text-transform: uppercase;
   }
-  .form-row input[type="number"] {
-    text-transform: none;
-  }
-  .form-row select { width: 250px; }
+  .form-row input[type="number"] { text-transform: none; }
+  .form-row select { width: auto; min-width: 250px; max-width: 100%; }
+
   fieldset.collapsible {
     padding: 0; border: 1px solid #dee2e6; border-radius: 4px;
-    margin-bottom: 20px; position: relative;
+    margin-bottom: 10px; position: relative;
   }
   fieldset.collapsible details > summary {
     cursor: pointer; padding: 10px 15px; list-style: none; user-select: none;
+    transition: background 0.15s ease;
     display: flex; align-items: center; gap: 8px;
   }
   fieldset.collapsible details > summary:hover { background: #f0f4fa; }
   fieldset.collapsible details > summary::-webkit-details-marker { display: none; }
   fieldset.collapsible .legend-like { font-weight: 600; color: #1f3864; font-size: 14px; }
-  fieldset.collapsible .toggle-btn { color: #1f3864; line-height: 1; font-size: 0; }
+  fieldset.collapsible .toggle-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #1f3864; line-height: 1; transition: color 0.15s ease; font-size: 0;
+  }
+  fieldset.collapsible details > summary:hover .toggle-btn { color: #003a6b; }
   fieldset.collapsible details:not([open]) > summary .toggle-btn::before {
-    content: '▶'; font-size: 11px;
+    content: '\25B6'; font-size: 11px;
   }
   fieldset.collapsible details[open] > summary .toggle-btn::before {
-    content: '▼'; font-size: 11px;
+    content: '\25BC'; font-size: 11px;
   }
   fieldset.collapsible .summary-hint { color: #6c757d; font-weight: normal; font-size: 12px; }
   fieldset.collapsible .collapsible-content { padding: 10px 15px 15px 15px; border-top: 1px solid #e0e6ed; }
   .range-pair { display: inline-block; }
   .range-pair input { width: 140px; margin-right: 5px; }
   .range-pair .sep { margin: 0 5px; color: #666; }
-  fieldset { border: 1px solid #dee2e6; border-radius: 4px; padding: 15px; margin-bottom: 20px; }
+  fieldset { border: 1px solid #dee2e6; border-radius: 4px; padding: 15px; margin-bottom: 10px; }
   legend { font-weight: 600; padding: 0 10px; color: #1f3864; }
   .output-format label { margin-right: 20px; font-weight: normal; width: auto; }
   .checkbox-row label { width: auto; font-weight: normal; }
   .radio-row { margin: 8px 0; }
   .radio-row label { font-weight: normal; width: auto; margin-right: 15px; display: inline; }
   small { color: #6c757d; }
+
+  /* ----- Thu hep khoang cach quanh tieu de ----- */
+  .card { padding-top: 12px; }
+  .card > div:first-child { margin-top: 0; }
+  .card h2 { margin-top: 0; margin-bottom: 10px; }
+  .card > p { margin-top: 0; margin-bottom: 10px; }
+
+  /* Nhom nut o goc tren phai */
+  .header-actions { display: flex; gap: 10px; align-items: center; }
+  .header-actions .btn-secondary {
+    background: #fff; color: #6c757d; border: 1px solid #ced4da; font-weight: normal;
+  }
+  .header-actions .btn-secondary:hover { background: #f1f3f5; color: #495057; }
 </style>
 {% endblock %}
 
@@ -54,29 +71,32 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center;">
     <h2>📊 Profit Center Increase/Decrease List (ZFV012)</h2>
-    <a href="/" class="btn btn-secondary">← Dashboard</a>
+    <div class="header-actions">
+      <button type="submit" form="zfv012-form" class="btn">▶ Chạy báo cáo</button>
+      <a href="/" class="btn btn-secondary">← Dashboard</a>
+    </div>
   </div>
   <p>Báo cáo Tăng/Giảm theo Profit Center Group hierarchy × Account Group - Port từ ABAP ZRFV0012</p>
-  
+
   {% if error_message %}
     <div class="alert alert-danger">❌ {{ error_message }}</div>
   {% endif %}
-  
+
   {% if allowed_companies %}
     <div class="alert alert-info">
-      <strong>Company Codes bạn được truy cập:</strong> 
+      <strong>Company Codes bạn được truy cập:</strong>
       {% for code in allowed_companies %}
         <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">{{ code }}</span>
       {% endfor %}
     </div>
   {% endif %}
-  
-  <form method="post" action="">
+
+  <form method="post" action="" id="zfv012-form">
     {% csrf_token %}
     {% if form.non_field_errors %}
       <div class="alert alert-danger">{{ form.non_field_errors }}</div>
     {% endif %}
-    
+
     <fieldset>
       <legend>Thông tin cơ bản</legend>
       <div class="form-row">
@@ -95,16 +115,7 @@
         {{ form.monat_from.errors }} {{ form.monat_to.errors }}
       </div>
     </fieldset>
-    
-    <fieldset>
-      <legend>Row format: FS Version</legend>
-      <div class="form-row">
-        <label for="{{ form.versn.id_for_label }}">FS Version:</label>
-        {{ form.versn }} {{ form.versn.errors }}
-        <br><small style="margin-left: 220px;">Default: <code>WIN2</code></small>
-      </div>
-    </fieldset>
-    
+
     <fieldset>
       <legend>Column format: Profit Center Group</legend>
       <div class="form-row">
@@ -125,17 +136,36 @@
         {{ form.hide_zero_pc }}
         <label for="{{ form.hide_zero_pc.id_for_label }}">Hide Prof Ctr with 0 amount</label>
       </div>
-    </fieldset>
-    
-    <fieldset>
-      <legend>Options</legend>
       <div class="form-row checkbox-row">
         <label>&nbsp;</label>
         {{ form.print_date_stamp }}
         <label for="{{ form.print_date_stamp.id_for_label }}">Print date stamp</label>
       </div>
     </fieldset>
-    
+
+    <fieldset class="output-format">
+      <legend>Output Format</legend>
+      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML</label>
+      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
+    </fieldset>
+
+    <fieldset class="collapsible">
+      <details>
+        <summary>
+          <span class="legend-like">Row format: FS Version</span>
+          <span class="toggle-btn" aria-hidden="true">▶</span>
+          <span class="summary-hint">(FS Version)</span>
+        </summary>
+        <div class="collapsible-content">
+      <div class="form-row">
+        <label for="{{ form.versn.id_for_label }}">FS Version:</label>
+        {{ form.versn }} {{ form.versn.errors }}
+        <br><small style="margin-left: 220px;">Default: <code>WIN2</code></small>
+      </div>
+        </div>
+      </details>
+    </fieldset>
+
     <fieldset class="collapsible">
       <details>
         <summary>
@@ -187,14 +217,7 @@
         </div>
       </details>
     </fieldset>
-    
-    <fieldset class="output-format">
-      <legend>Output Format</legend>
-      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML</label>
-      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
-    </fieldset>
-    
-    <button type="submit" class="btn">▶ Chạy báo cáo</button>
+
   </form>
 </div>
 {% endblock %}

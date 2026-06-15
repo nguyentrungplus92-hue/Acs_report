@@ -192,7 +192,7 @@ class PrintDocParamsForm(forms.Form):
     # BLART range
     blart_from = forms.CharField(
         label='Doc Type (from)', max_length=2, required=False,
-        widget=forms.TextInput(attrs={'placeholder': 'SA'}),
+        widget=forms.TextInput(attrs={'placeholder': 'vd: SA, KR, DR, AB...'}),
     )
     blart_to = forms.CharField(
         label='Doc Type (to)', max_length=2, required=False,

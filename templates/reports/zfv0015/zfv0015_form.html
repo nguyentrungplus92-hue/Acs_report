@@ -1,0 +1,227 @@
+{% extends "reports/base.html" %}
+
+{% block title %}Asset Proof List - Selection Screen{% endblock %}
+
+{% block extra_head %}
+<style>
+  .form-row { margin-bottom: 10px; }
+  .form-row label { display: inline-block; width: 220px; font-weight: 600; vertical-align: top; }
+  .form-row input[type="text"],
+  .form-row input[type="number"],
+  .form-row input[type="date"],
+  .form-row select {
+    padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
+    width: 200px; font-family: 'Segoe UI', Tahoma, sans-serif;
+    text-transform: uppercase;
+  }
+  .form-row input[type="number"], .form-row input[type="date"] {
+    text-transform: none;
+  }
+  .form-row select { width: auto; min-width: 250px; max-width: 100%; }
+  fieldset {
+    border: 1px solid #dee2e6; border-radius: 4px;
+    padding: 15px; margin-bottom: 10px;
+  }
+  legend { font-weight: 600; padding: 0 10px; color: #1f3864; }
+  .checkbox-row label { width: auto; font-weight: normal; margin-right: 15px; }
+  .checkbox-row input[type="checkbox"] { margin-right: 5px; }
+  .radio-row { margin: 8px 0; }
+  .radio-row label { font-weight: normal; width: auto; margin-right: 15px; display: inline; }
+  .output-format label { margin-right: 20px; font-weight: normal; width: auto; display: inline; }
+  small { color: #6c757d; }
+  .nested-block {
+    margin-left: 30px; padding: 10px;
+    background: #f8f9fa; border-left: 3px solid #1f3864;
+    border-radius: 0 4px 4px 0;
+  }
+  .division-block {
+    display: inline-block; margin-right: 30px;
+    padding: 8px 12px; background: #f0f4fa;
+    border-radius: 4px; border: 1px solid #d1d9e6;
+  }
+
+  /* ----- Thu hep khoang cach quanh tieu de ----- */
+  .card { padding-top: 12px; }
+  .card > div:first-child { margin-top: 0; }
+  .card h2 { margin-top: 0; margin-bottom: 10px; }
+  .card > p { margin-top: 0; margin-bottom: 10px; }
+
+  /* Nhom nut o goc tren phai */
+  .header-actions { display: flex; gap: 10px; align-items: center; }
+  .header-actions .btn-secondary {
+    background: #fff; color: #6c757d; border: 1px solid #ced4da; font-weight: normal;
+  }
+  .header-actions .btn-secondary:hover { background: #f1f3f5; color: #495057; }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="card">
+  <div style="display: flex; justify-content: space-between; align-items: center;">
+    <h2>📋 Asset Proof List (ZFV015)</h2>
+    <div class="header-actions">
+      <button type="submit" form="zfv015-form" class="btn">▶ Chạy báo cáo</button>
+      <a href="/" class="btn btn-secondary">← Dashboard</a>
+    </div>
+  </div>
+  <p>Báo cáo Bảng kê tài sản - Port từ ABAP ZRFV0015</p>
+
+  {% if error_message %}
+    <div class="alert alert-danger">❌ {{ error_message }}</div>
+  {% endif %}
+
+  {% if allowed_companies %}
+    <div class="alert alert-info">
+      <strong>Company Codes bạn được truy cập:</strong>
+      {% for code in allowed_companies %}
+        <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">{{ code }}</span>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  <form method="post" action="" id="zfv015-form">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+      <div class="alert alert-danger">{{ form.non_field_errors }}</div>
+    {% endif %}
+
+    <fieldset>
+      <legend>Thông tin cơ bản</legend>
+      <div class="form-row">
+        <label for="{{ form.bukrs.id_for_label }}">Company Code:</label>
+        {{ form.bukrs }} {{ form.bukrs.errors }}
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Date selection</legend>
+      <div class="radio-row">
+        <label>
+          <input type="radio" name="date_mode" value="period"
+            {% if form.date_mode.value == 'period' or not form.date_mode.value %}checked{% endif %}
+            onclick="togglePeriodMode()">
+          Period appointment (Fiscal Year + Period)
+        </label>
+        <label>
+          <input type="radio" name="date_mode" value="date_range"
+            {% if form.date_mode.value == 'date_range' %}checked{% endif %}
+            onclick="togglePeriodMode()">
+          Date appointment (Date range)
+        </label>
+      </div>
+
+      <div id="period-block" class="nested-block">
+        <div class="form-row">
+          <label for="{{ form.ryear.id_for_label }}">Fiscal Year:</label>
+          {{ form.ryear }} {{ form.ryear.errors }}
+          <br><small style="margin-left: 220px;">Năm tài chính (vd: 2026)</small>
+        </div>
+        <div class="form-row">
+          <label for="{{ form.monat.id_for_label }}">Fiscal Period:</label>
+          {{ form.monat }} {{ form.monat.errors }}
+          <br><small style="margin-left: 220px;">Kỳ kế toán Nhật (01-12). Period 01 = Tháng 4.</small>
+        </div>
+      </div>
+
+      <div id="date-range-block" class="nested-block" style="display:none;">
+        <div class="form-row">
+          <label for="{{ form.date_from.id_for_label }}">Date from:</label>
+          {{ form.date_from }} {{ form.date_from.errors }}
+        </div>
+        <div class="form-row">
+          <label for="{{ form.date_to.id_for_label }}">Date to:</label>
+          {{ form.date_to }} {{ form.date_to.errors }}
+          <br><small style="margin-left: 220px;">Bỏ trống nếu chỉ 1 ngày. Phải cùng 1 fiscal period.</small>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Master division</legend>
+      <p><small>Chọn ít nhất 1 loại tài sản để hiển thị trong báo cáo.</small></p>
+      <div class="checkbox-row" style="display: flex; flex-wrap: wrap; gap: 10px;">
+        <div class="division-block">
+          <label>
+            {{ form.incl_fixed }} <strong>Fixed assets</strong>
+          </label>
+          <div><small>1001-1007, 1101, 1104-1106</small></div>
+        </div>
+        <div class="division-block">
+          <label>
+            {{ form.incl_leased }} <strong>Leased assets</strong>
+          </label>
+          <div><small>1203-1205</small></div>
+        </div>
+        <div class="division-block">
+          <label>
+            {{ form.incl_die }} <strong>Die assets</strong>
+          </label>
+          <div><small>1011</small></div>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset>
+      <legend>Processing division</legend>
+      <div class="radio-row">
+        <label>
+          <input type="radio" name="proof_mode" value="master"
+            {% if form.proof_mode.value == 'master' or not form.proof_mode.value %}checked{% endif %}
+            onclick="toggleProofMode()">
+          <strong>Master check list</strong>
+          <br><small style="margin-left: 22px;">Liệt kê toàn bộ tài sản theo master data</small>
+        </label>
+      </div>
+      <div class="radio-row">
+        <label>
+          <input type="radio" name="proof_mode" value="proof"
+            {% if form.proof_mode.value == 'proof' %}checked{% endif %}
+            onclick="toggleProofMode()">
+          <strong>Transaction proof list</strong>
+          <br><small style="margin-left: 22px;">Liệt kê giao dịch tăng/giảm tài sản trong kỳ</small>
+        </label>
+      </div>
+
+      <div id="proof-options" class="nested-block" style="display:none;">
+        <div class="checkbox-row">
+          <label>
+            {{ form.incl_increase }} <strong>Increase transaction</strong>
+            <small>(ANBTR &gt; 0 - giao dịch tăng)</small>
+          </label>
+        </div>
+        <div class="checkbox-row">
+          <label>
+            {{ form.incl_decrease }} <strong>Decrease transaction</strong>
+            <small>(ANBTR &lt; 0 - giao dịch giảm)</small>
+          </label>
+        </div>
+      </div>
+    </fieldset>
+
+    <fieldset class="output-format">
+      <legend>Output Format</legend>
+      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML</label>
+      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
+    </fieldset>
+
+  </form>
+</div>
+
+<script>
+function togglePeriodMode() {
+  var mode = document.querySelector('input[name="date_mode"]:checked').value;
+  document.getElementById('period-block').style.display = (mode === 'period') ? 'block' : 'none';
+  document.getElementById('date-range-block').style.display = (mode === 'date_range') ? 'block' : 'none';
+}
+
+function toggleProofMode() {
+  var mode = document.querySelector('input[name="proof_mode"]:checked').value;
+  document.getElementById('proof-options').style.display = (mode === 'proof') ? 'block' : 'none';
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+  togglePeriodMode();
+  toggleProofMode();
+});
+</script>
+{% endblock %}

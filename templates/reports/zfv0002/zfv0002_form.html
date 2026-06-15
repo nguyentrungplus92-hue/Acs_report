@@ -4,21 +4,84 @@
 
 {% block extra_head %}
 <style>
-  .form-row { margin-bottom: 15px; }
-  .form-row label { display: inline-block; width: 200px; font-weight: 600; }
+  .form-row { margin-bottom: 10px; }
+  .form-row label { display: inline-block; width: 200px; font-weight: 600; vertical-align: top; }
   .form-row input[type="text"], .form-row input[type="number"] {
     padding: 6px 10px; border: 1px solid #ccc; border-radius: 4px;
     width: 300px;
   }
-  fieldset { 
+  fieldset {
     border: 1px solid #dee2e6; border-radius: 4px;
-    padding: 15px; margin-bottom: 20px;
+    padding: 15px; margin-bottom: 10px;
   }
-  legend { font-weight: 600; padding: 0 10px; }
+  legend { font-weight: 600; padding: 0 10px; color: #1f3864; }
+
+  /* ----- Collapsible fieldset (giong ZFV001/ZFV011) ----- */
+  fieldset.collapsible {
+    padding: 0;
+    border: 1px solid #dee2e6;
+    border-radius: 4px;
+    margin-bottom: 10px;
+    position: relative;
+  }
+  fieldset.collapsible details > summary {
+    cursor: pointer;
+    padding: 10px 15px 10px 15px;
+    list-style: none;
+    user-select: none;
+    transition: background 0.15s ease;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  fieldset.collapsible details > summary:hover { background: #f0f4fa; }
+  fieldset.collapsible details > summary::-webkit-details-marker { display: none; }
+  fieldset.collapsible .legend-like {
+    font-weight: 600; color: #1f3864; font-size: 14px;
+  }
+  fieldset.collapsible .toggle-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    color: #1f3864; line-height: 1;
+    transition: color 0.15s ease; font-size: 0;
+  }
+  fieldset.collapsible details > summary:hover .toggle-btn { color: #003a6b; }
+  fieldset.collapsible details:not([open]) > summary .toggle-btn::before {
+    content: '\25B6'; font-size: 11px;
+  }
+  fieldset.collapsible details[open] > summary .toggle-btn::before {
+    content: '\25BC'; font-size: 11px;
+  }
+  fieldset.collapsible .summary-hint {
+    color: #6c757d; font-weight: normal; font-size: 12px;
+  }
+  fieldset.collapsible .collapsible-content {
+    padding: 10px 15px 15px 15px; border-top: 1px solid #e0e6ed;
+  }
+
   .output-format label { margin-right: 20px; font-weight: normal; width: auto; }
   .mode-group label { margin-right: 20px; font-weight: normal; width: auto; display: inline-block; }
   .mode-group input[type="radio"] { margin-right: 4px; }
   small { color: #6c757d; }
+
+  /* ----- Thu hep khoang cach quanh tieu de ----- */
+  .card { padding-top: 12px; }
+  .card > div:first-child { margin-top: 0; }
+  .card h2 { margin-top: 0; margin-bottom: 10px; }
+  .card > p { margin-top: 0; margin-bottom: 10px; }
+
+  /* Nhom nut o goc tren phai */
+  .header-actions { display: flex; gap: 10px; align-items: center; }
+  /* Nut Dashboard kieu nhe (phu), khong noi nhu nut Chay */
+  .header-actions .btn-secondary {
+    background: #fff;
+    color: #6c757d;
+    border: 1px solid #ced4da;
+    font-weight: normal;
+  }
+  .header-actions .btn-secondary:hover {
+    background: #f1f3f5;
+    color: #495057;
+  }
 </style>
 {% endblock %}
 
@@ -26,17 +89,20 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center;">
     <h2>📈 Profit and Loss (ZRFV0002)</h2>
-    <a href="/" class="btn btn-secondary">← Dashboard</a>
+    <div class="header-actions">
+      <button type="submit" form="zfv002-form" class="btn">▶ Chạy báo cáo</button>
+      <a href="/" class="btn btn-secondary">← Dashboard</a>
+    </div>
   </div>
   <p>Báo cáo Lãi/Lỗ - Port từ ABAP ZRFV0002 (Tcode ZFV002)</p>
-  
+
   {% if error_message %}
     <div class="alert alert-danger">❌ {{ error_message }}</div>
   {% endif %}
-  
+
   {% if allowed_companies %}
     <div class="alert alert-info">
-      <strong>Company Codes bạn được truy cập:</strong> 
+      <strong>Company Codes bạn được truy cập:</strong>
       {% for code in allowed_companies %}
         <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">
           {{ code }}
@@ -44,102 +110,60 @@
       {% endfor %}
     </div>
   {% endif %}
-  
-  <form method="post" action="">
+
+  <form method="post" action="" id="zfv002-form">
     {% csrf_token %}
-    
+
     {% if form.non_field_errors %}
       <div class="alert alert-danger">{{ form.non_field_errors }}</div>
     {% endif %}
-    
+
     <fieldset>
       <legend>Thông tin cơ bản</legend>
-      
+
       <div class="form-row">
         <label for="{{ form.bukrs.id_for_label }}">Company Code:</label>
         {{ form.bukrs }}
         {{ form.bukrs.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.year.id_for_label }}">Year / Month:</label>
         {{ form.year }} / {{ form.month }}
         {{ form.year.errors }}{{ form.month.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.business_areas.id_for_label }}">Business Areas:</label>
         {{ form.business_areas }}
         <br><small>{{ form.business_areas.help_text }}</small>
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.versn.id_for_label }}">FS Version:</label>
         {{ form.versn }}
         {{ form.versn.errors }}
       </div>
-      
+
       <div class="form-row">
         <label>&nbsp;</label>
         {{ form.print_date_stamp }}
         <label for="{{ form.print_date_stamp.id_for_label }}" style="width:auto;">Print date stamp</label>
       </div>
     </fieldset>
-    
+
     <fieldset class="mode-group">
       <legend>Report Mode</legend>
       {% for radio in form.mode %}
         <label>{{ radio }}</label>
       {% endfor %}
       <br><small>
-        <strong>Monthly</strong>: Báo cáo tháng (2 cột số). 
+        <strong>Monthly</strong>: Báo cáo tháng (2 cột số).
         <strong>Fiscal Year-end</strong>: Báo cáo cả năm (3 cột) — chỉ chạy được Month=3.
       </small>
       {{ form.mode.errors }}
     </fieldset>
-    
-    <fieldset>
-      <legend>Production Amount</legend>
-      <div class="form-row">
-        <label for="{{ form.pa_group.id_for_label }}">PA Group:</label>
-        {{ form.pa_group }}
-        <br><small>Group code dùng để lấy Production Amount từ GLPCT (default '000').</small>
-        {{ form.pa_group.errors }}
-      </div>
-    </fieldset>
-    
-    <fieldset>
-      <legend>Nâng cao - GLT0 (G/L Account)</legend>
-      <div class="form-row">
-        <label>Ledger:</label> {{ form.rldnr }}
-      </div>
-      <div class="form-row">
-        <label>Record Type:</label> {{ form.rrcty }}
-      </div>
-      <div class="form-row">
-        <label>Version:</label> {{ form.rvers }}
-      </div>
-      <div class="form-row">
-        <label>Period max:</label> {{ form.rpmax }}
-      </div>
-    </fieldset>
-    
-    <fieldset>
-      <legend>Nâng cao - GLPCT (Profit Center)</legend>
-      <div class="form-row">
-        <label>PC Ledger:</label> {{ form.rldnr_pc }}
-      </div>
-      <div class="form-row">
-        <label>PC Record Type:</label> {{ form.rrcty_pc }}
-      </div>
-      <div class="form-row">
-        <label>PC Version:</label> {{ form.rvers_pc }}
-      </div>
-      <div class="form-row">
-        <label>Stat. key figure:</label> {{ form.stagr }}
-      </div>
-    </fieldset>
-    
+
     <fieldset class="output-format">
       <legend>Output Format</legend>
       {% if effective_perm.can_view %}
@@ -158,8 +182,76 @@
         <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
       {% endif %}
     </fieldset>
-    
-    <button type="submit" class="btn">▶ Chạy báo cáo</button>
+
+    <fieldset class="collapsible">
+      <details>
+        <summary>
+          <span class="legend-like">Production Amount</span>
+          <span class="toggle-btn" aria-hidden="true">▶</span>
+          <span class="summary-hint">(PA Group)</span>
+        </summary>
+        <div class="collapsible-content">
+
+      <div class="form-row">
+        <label for="{{ form.pa_group.id_for_label }}">PA Group:</label>
+        {{ form.pa_group }}
+        <br><small>Group code dùng để lấy Production Amount từ GLPCT (default '000').</small>
+        {{ form.pa_group.errors }}
+      </div>
+        </div>
+      </details>
+    </fieldset>
+
+    <fieldset class="collapsible">
+      <details>
+        <summary>
+          <span class="legend-like">Nâng cao - GLT0 (G/L Account)</span>
+          <span class="toggle-btn" aria-hidden="true">▶</span>
+          <span class="summary-hint">(Ledger, Record Type, Version, Period max)</span>
+        </summary>
+        <div class="collapsible-content">
+
+      <div class="form-row">
+        <label>Ledger:</label> {{ form.rldnr }}
+      </div>
+      <div class="form-row">
+        <label>Record Type:</label> {{ form.rrcty }}
+      </div>
+      <div class="form-row">
+        <label>Version:</label> {{ form.rvers }}
+      </div>
+      <div class="form-row">
+        <label>Period max:</label> {{ form.rpmax }}
+      </div>
+        </div>
+      </details>
+    </fieldset>
+
+    <fieldset class="collapsible">
+      <details>
+        <summary>
+          <span class="legend-like">Nâng cao - GLPCT (Profit Center)</span>
+          <span class="toggle-btn" aria-hidden="true">▶</span>
+          <span class="summary-hint">(PC Ledger, PC Record Type, PC Version, Stat. key figure)</span>
+        </summary>
+        <div class="collapsible-content">
+
+      <div class="form-row">
+        <label>PC Ledger:</label> {{ form.rldnr_pc }}
+      </div>
+      <div class="form-row">
+        <label>PC Record Type:</label> {{ form.rrcty_pc }}
+      </div>
+      <div class="form-row">
+        <label>PC Version:</label> {{ form.rvers_pc }}
+      </div>
+      <div class="form-row">
+        <label>Stat. key figure:</label> {{ form.stagr }}
+      </div>
+        </div>
+      </details>
+    </fieldset>
+
   </form>
 </div>
 {% endblock %}

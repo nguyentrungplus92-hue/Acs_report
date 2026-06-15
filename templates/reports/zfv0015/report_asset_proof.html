@@ -1,0 +1,389 @@
+{% extends "reports/base.html" %}
+{% load report_filters %}
+
+{% block title %}Asset Proof List - Report{% endblock %}
+
+{% block extra_head %}
+<style>
+  body { background: #f0f4ed; }
+  .web-wrapper { padding: 10px 16px; }
+  
+  /* Report header */
+  .report-header {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #b8cce4 100%);
+    padding: 8px 16px;
+    border: 1px solid #a0a0a0;
+    margin-bottom: 12px;
+  }
+  .report-header h1 {
+    font-family: "Courier New", Consolas, monospace;
+    font-style: italic;
+    font-weight: bold;
+    color: #1f3864;
+    text-align: center;
+    margin: 0;
+    font-size: 14pt;
+  }
+  
+  .meta-row {
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 9pt;
+    color: #1f3864;
+    padding: 4px 16px;
+    background: #f0f4ed;
+    display: flex;
+    justify-content: space-between;
+  }
+  .meta-row .center { text-align: center; flex: 1; }
+  .meta-row .right { text-align: right; }
+  
+  /* Sections */
+  .section {
+    margin-bottom: 30px;
+    page-break-inside: avoid;
+  }
+  .section-title {
+    background: #1f3864;
+    color: white;
+    padding: 8px 12px;
+    font-weight: bold;
+    font-size: 11pt;
+    border-radius: 4px 4px 0 0;
+  }
+  .section-subtitle {
+    background: #4472c4;
+    color: white;
+    padding: 4px 12px;
+    font-size: 9pt;
+    font-style: italic;
+  }
+  
+  /* Tables */
+  .asset-scroll {
+    overflow-x: auto;
+    max-height: 75vh;
+    border: 1px solid #a0a0a0;
+    background: white;
+  }
+  table.asset-table {
+    width: auto;
+    min-width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    font-family: "Courier New", Consolas, monospace;
+    font-size: 8.5pt;
+    color: #0743ab;
+  }
+  table.asset-table th, table.asset-table td {
+    border-right: 1px solid #a0a0a0;
+    border-bottom: 1px solid #a0a0a0;
+    padding: 3px 6px;
+    vertical-align: top;
+    white-space: nowrap;
+  }
+  table.asset-table thead th {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #c8d6e9 100%);
+    font-weight: bold;
+    text-align: center;
+    color: #1f3864;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+  }
+  table.asset-table tbody tr:nth-child(even) {
+    background: #f6f8fb;
+  }
+  table.asset-table tbody tr:hover {
+    background: #fff8d4;
+  }
+  
+  /* ===== Sticky 4 cot dau (Trans., DocumentNo, Asset class, Asset No.) ===== */
+  /* Apply cho ca thead va tbody - khi scroll ngang van thay 4 cot dau */
+  table.asset-table thead th:nth-child(1),
+  table.asset-table thead th:nth-child(2),
+  table.asset-table thead th:nth-child(3),
+  table.asset-table thead th:nth-child(4),
+  table.asset-table tbody td:nth-child(1),
+  table.asset-table tbody td:nth-child(2),
+  table.asset-table tbody td:nth-child(3),
+  table.asset-table tbody td:nth-child(4) {
+    position: sticky;
+    background: #ffffff;  /* solid bg de tranh trong suot khi scroll */
+  }
+  /* z-index: thead cao hon tbody, va corner (thead + sticky-left) cao nhat */
+  table.asset-table thead th:nth-child(1),
+  table.asset-table thead th:nth-child(2),
+  table.asset-table thead th:nth-child(3),
+  table.asset-table thead th:nth-child(4) {
+    z-index: 4;
+  }
+  table.asset-table tbody td:nth-child(1),
+  table.asset-table tbody td:nth-child(2),
+  table.asset-table tbody td:nth-child(3),
+  table.asset-table tbody td:nth-child(4) {
+    z-index: 2;
+  }
+  /* Left offset cumulative */
+  table.asset-table thead th:nth-child(1),
+  table.asset-table tbody td:nth-child(1) {
+    left: 0;
+    min-width: 70px; max-width: 70px;
+  }
+  table.asset-table thead th:nth-child(2),
+  table.asset-table tbody td:nth-child(2) {
+    left: 70px;
+    min-width: 110px; max-width: 110px;
+  }
+  table.asset-table thead th:nth-child(3),
+  table.asset-table tbody td:nth-child(3) {
+    left: 180px;
+    min-width: 90px; max-width: 90px;
+  }
+  table.asset-table thead th:nth-child(4),
+  table.asset-table tbody td:nth-child(4) {
+    left: 270px;
+    min-width: 110px; max-width: 110px;
+    border-right: 2px solid #1f3864;  /* visual separator giua sticky va scroll */
+  }
+  /* Alternate row bg cho sticky cells (de match row bg goc) */
+  table.asset-table tbody tr:nth-child(even) td:nth-child(1),
+  table.asset-table tbody tr:nth-child(even) td:nth-child(2),
+  table.asset-table tbody tr:nth-child(even) td:nth-child(3),
+  table.asset-table tbody tr:nth-child(even) td:nth-child(4) {
+    background: #f6f8fb;
+  }
+  /* Hover bg cho sticky cells */
+  table.asset-table tbody tr:hover td:nth-child(1),
+  table.asset-table tbody tr:hover td:nth-child(2),
+  table.asset-table tbody tr:hover td:nth-child(3),
+  table.asset-table tbody tr:hover td:nth-child(4) {
+    background: #fff8d4;
+  }
+  /* Thead sticky cells giu nguyen gradient bg (override solid white tren) */
+  table.asset-table thead th:nth-child(1),
+  table.asset-table thead th:nth-child(2),
+  table.asset-table thead th:nth-child(3),
+  table.asset-table thead th:nth-child(4) {
+    background: linear-gradient(to bottom, #dbe5f1 0%, #c8d6e9 100%);
+  }
+  
+  /* Cell types */
+  td.num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  td.num.neg { color: #c00; }
+  td.code { font-weight: 600; }
+  td.text {
+    white-space: normal;
+    min-width: 200px;
+    max-width: 320px;
+  }
+  
+  /* Print controls */
+  .controls {
+    display: flex; gap: 8px; margin-bottom: 12px;
+    align-items: center;
+  }
+  @media print {
+    .controls { display: none; }
+    body { background: white; }
+    .section { page-break-after: always; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="web-wrapper">
+  <div class="controls">
+    <a href="javascript:history.back()" class="btn btn-secondary">← Back</a>
+    <button onclick="window.print()" class="btn">🖶 Print</button>
+  </div>
+  
+  <div class="report-header">
+    <h1>Asset proof list</h1>
+  </div>
+  <div class="meta-row">
+    <div>(USD)</div>
+    <div class="center">{{ context.metadata.period_text }}</div>
+    <div class="right">
+      {{ context.metadata.company.bukrs }} - {{ context.metadata.company.name }}
+    </div>
+  </div>
+  
+  {% for section in data.sections %}
+    {% if section.rows %}
+    <div class="section">
+      <div class="section-title">
+        {{ section.title }}
+      </div>
+      <div class="section-subtitle">
+        {{ section.list_kind_text }} 
+        — {{ section.rows|length }} asset(s)
+      </div>
+      
+      <div class="asset-scroll">
+        <table class="asset-table">
+          <thead>
+            <tr>
+              {% if section.mode != 'master' %}
+                {# 8 priority columns first for proof mode #}
+                <th>Trans.</th>
+                <th>DocumentNo</th>
+                <th>Asset class</th>
+                <th>Asset No.</th>
+                <th>Reversal</th>
+                <th>Acquisition value</th>
+                <th>Book val SRV</th>
+                <th>Book val PCV</th>
+                {# Remaining proof columns #}
+                <th>Trans. type name</th>
+                <th>AsstVal date</th>
+                <th>Pstng Date</th>
+                <th>Doc. Date</th>
+                <th>Sub</th>
+                <th>Capitalized</th>
+              {% else %}
+                {# Master mode: keep original order #}
+                <th>Asset class</th>
+                <th>Asset No.</th>
+                <th>Sub</th>
+                <th>Capitalized</th>
+              {% endif %}
+              {% if section.division == 'die' %}
+                <th>Pl.ret.date</th>
+              {% endif %}
+              <th>Inventory no.</th>
+              {% if section.division == 'die' %}
+                <th>Inv.note</th>
+              {% endif %}
+              <th>Qty</th>
+              <th>Unit</th>
+              <th>Dep.SRV</th>
+              <th>Useful life SRV</th>
+              <th>Dep.PCV</th>
+              <th>Useful life PCV</th>
+              <th>Description 1</th>
+              <th>Description 2</th>
+              <th>Cost Ctr</th>
+              <th>Shift</th>
+              <th>Shutdown</th>
+              <th>Eval3</th>
+              <th>Vendor</th>
+              <th>Vendor name</th>
+              {% if section.division != 'leased' %}
+                <th>Manufacturer</th>
+              {% endif %}
+              <th>New/Used</th>
+              {% if section.division != 'leased' %}
+                <th>Asset type</th>
+              {% endif %}
+              <th>Insur.</th>
+              <th>Prop.cl.</th>
+              {% if section.division == 'leased' %}
+                <th>Leas.comp.</th>
+                <th>Leasing co. name</th>
+                <th>Agreement no.</th>
+                <th>Agr. date</th>
+                <th>Notice date</th>
+                <th>Lease start</th>
+                <th>Leas type</th>
+                <th>Base value</th>
+                <th>Purch.price</th>
+                <th>No.paymnts</th>
+                <th>Lease pmt</th>
+              {% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for asset in section.rows %}
+              <tr>
+                {% if section.mode != 'master' %}
+                  {# 8 priority columns first for proof mode #}
+                  <td class="code">{{ asset.bwasl }}</td>
+                  <td class="code">{{ asset.belnr }}</td>
+                  <td class="code">{{ asset.anlkl }}</td>
+                  <td class="code">{{ asset.anln1 }}</td>
+                  <td>{{ asset.stblg }}</td>
+                  <td class="num {% if asset.anbtr < 0 %}neg{% endif %}">
+                    {{ asset.anbtr|money:2 }}
+                  </td>
+                  <td class="num {% if asset.dmbtr01 < 0 %}neg{% endif %}">
+                    {{ asset.dmbtr01|money:2 }}
+                  </td>
+                  <td class="num {% if asset.dmbtr02 < 0 %}neg{% endif %}">
+                    {{ asset.dmbtr02|money:2 }}
+                  </td>
+                  {# Remaining proof + master columns #}
+                  <td class="text">{{ asset.bwatxt }}</td>
+                  <td>{{ asset.bzdat|slice:"6:8" }}/{{ asset.bzdat|slice:"4:6" }}/{{ asset.bzdat|slice:"0:4" }}</td>
+                  <td>{{ asset.budat|slice:"6:8" }}/{{ asset.budat|slice:"4:6" }}/{{ asset.budat|slice:"0:4" }}</td>
+                  <td>{{ asset.bldat|slice:"6:8" }}/{{ asset.bldat|slice:"4:6" }}/{{ asset.bldat|slice:"0:4" }}</td>
+                  <td>{{ asset.anln2 }}</td>
+                  <td>{% if asset.aktiv %}{{ asset.aktiv|slice:"6:8" }}/{{ asset.aktiv|slice:"4:6" }}/{{ asset.aktiv|slice:"0:4" }}{% endif %}</td>
+                {% else %}
+                  {# Master mode: keep original order #}
+                  <td class="code">{{ asset.anlkl }}</td>
+                  <td class="code">{{ asset.anln1 }}</td>
+                  <td>{{ asset.anln2 }}</td>
+                  <td>{% if asset.aktiv %}{{ asset.aktiv|slice:"6:8" }}/{{ asset.aktiv|slice:"4:6" }}/{{ asset.aktiv|slice:"0:4" }}{% endif %}</td>
+                {% endif %}
+                {% if section.division == 'die' %}
+                  <td>{% if asset.gplab %}{{ asset.gplab|slice:"6:8" }}/{{ asset.gplab|slice:"4:6" }}/{{ asset.gplab|slice:"0:4" }}{% endif %}</td>
+                {% endif %}
+                <td>{{ asset.invnr }}</td>
+                {% if section.division == 'die' %}
+                  <td>{{ asset.invzu }}</td>
+                {% endif %}
+                <td class="num">{{ asset.menge|money:3 }}</td>
+                <td>{{ asset.meins }}</td>
+                <td>{{ asset.afasl01 }}</td>
+                <td>{% if asset.ndjar01 or asset.ndper01 %}{{ asset.ndjar01 }} / {{ asset.ndper01 }}{% endif %}</td>
+                <td>{{ asset.afasl02 }}</td>
+                <td>{% if asset.ndjar02 or asset.ndper02 %}{{ asset.ndjar02 }} / {{ asset.ndper02 }}{% endif %}</td>
+                <td class="text">{{ asset.txt50 }}</td>
+                <td class="text">{{ asset.txa50 }}</td>
+                <td>{{ asset.kostl }}</td>
+                <td>{{ asset.msfak }}</td>
+                <td>{{ asset.xstil }}</td>
+                <td>{{ asset.ord43 }}</td>
+                <td>{{ asset.lifnr }}</td>
+                <td class="text">{{ asset.liefe }}</td>
+                {% if section.division != 'leased' %}
+                  <td>{{ asset.herst }}</td>
+                {% endif %}
+                <td>{{ asset.xafabch }}</td>
+                {% if section.division != 'leased' %}
+                  <td>{{ asset.typbz }}</td>
+                {% endif %}
+                <td>{{ asset.vsart }}</td>
+                <td>{{ asset.vmgli }}</td>
+                {% if section.division == 'leased' %}
+                  <td>{{ asset.leafi }}</td>
+                  <td class="text">{{ asset.lname }}</td>
+                  <td>{{ asset.lvtnr }}</td>
+                  <td>{% if asset.lvdat %}{{ asset.lvdat|slice:"6:8" }}/{{ asset.lvdat|slice:"4:6" }}/{{ asset.lvdat|slice:"0:4" }}{% endif %}</td>
+                  <td>{% if asset.lkdat %}{{ asset.lkdat|slice:"6:8" }}/{{ asset.lkdat|slice:"4:6" }}/{{ asset.lkdat|slice:"0:4" }}{% endif %}</td>
+                  <td>{% if asset.leabg %}{{ asset.leabg|slice:"6:8" }}/{{ asset.leabg|slice:"4:6" }}/{{ asset.leabg|slice:"0:4" }}{% endif %}</td>
+                  <td>{{ asset.leart }}</td>
+                  <td class="num">{{ asset.lbasw|money:2 }}</td>
+                  <td class="num">{{ asset.lkauf|money:2 }}</td>
+                  <td class="num">{{ asset.leanz }}</td>
+                  <td class="num">{{ asset.legeb|money:2 }}</td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+  {% endfor %}
+  
+  {% if not data.sections %}
+    <div class="alert alert-warning">
+      Không có dữ liệu cho điều kiện đã chọn.
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

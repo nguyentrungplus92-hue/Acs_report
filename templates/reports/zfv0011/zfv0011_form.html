@@ -4,9 +4,9 @@
 
 {% block extra_head %}
 <style>
-  .form-row { margin-bottom: 12px; }
+  .form-row { margin-bottom: 10px; }
   .form-row label { display: inline-block; width: 220px; font-weight: 600; vertical-align: top; }
-  .form-row input[type="text"], 
+  .form-row input[type="text"],
   .form-row input[type="number"],
   .form-row input[type="date"],
   .form-row select {
@@ -15,12 +15,12 @@
     font-family: 'Segoe UI', Tahoma, sans-serif;
   }
   .form-row select { width: 220px; }
-  
+
   fieldset.collapsible {
     padding: 0;
     border: 1px solid #dee2e6;
     border-radius: 4px;
-    margin-bottom: 20px;
+    margin-bottom: 10px;
     position: relative;
   }
   fieldset.collapsible details > summary {
@@ -45,10 +45,10 @@
   }
   fieldset.collapsible details > summary:hover .toggle-btn { color: #003a6b; }
   fieldset.collapsible details:not([open]) > summary .toggle-btn::before {
-    content: '▶'; font-size: 11px;
+    content: '\25B6'; font-size: 11px;
   }
   fieldset.collapsible details[open] > summary .toggle-btn::before {
-    content: '▼'; font-size: 11px;
+    content: '\25BC'; font-size: 11px;
   }
   fieldset.collapsible .summary-hint {
     color: #6c757d; font-weight: normal; font-size: 12px;
@@ -59,14 +59,33 @@
   .range-pair { display: inline-block; }
   .range-pair input { width: 140px; margin-right: 5px; }
   .range-pair .sep { margin: 0 5px; color: #666; }
-  fieldset { 
+  fieldset {
     border: 1px solid #dee2e6; border-radius: 4px;
-    padding: 15px; margin-bottom: 20px;
+    padding: 15px; margin-bottom: 10px;
   }
   legend { font-weight: 600; padding: 0 10px; color: #1f3864; }
   .output-format label { margin-right: 20px; font-weight: normal; width: auto; }
   .checkbox-row label { width: auto; font-weight: normal; }
   small { color: #6c757d; }
+
+  /* ----- Thu hep khoang cach quanh tieu de ----- */
+  .card { padding-top: 12px; }
+  .card > div:first-child { margin-top: 0; }
+  .card h2 { margin-top: 0; margin-bottom: 10px; }
+  .card > p { margin-top: 0; margin-bottom: 10px; }
+
+  /* Nhom nut o goc tren phai */
+  .header-actions { display: flex; gap: 10px; align-items: center; }
+  .header-actions .btn-secondary {
+    background: #fff;
+    color: #6c757d;
+    border: 1px solid #ced4da;
+    font-weight: normal;
+  }
+  .header-actions .btn-secondary:hover {
+    background: #f1f3f5;
+    color: #495057;
+  }
 </style>
 {% endblock %}
 
@@ -74,17 +93,20 @@
 <div class="card">
   <div style="display: flex; justify-content: space-between; align-items: center;">
     <h2>📊 Expense Detail List - PCA (ZFV011)</h2>
-    <a href="/" class="btn btn-secondary">← Dashboard</a>
+    <div class="header-actions">
+      <button type="submit" form="zfv011-form" class="btn">▶ Chạy báo cáo</button>
+      <a href="/" class="btn btn-secondary">← Dashboard</a>
+    </div>
   </div>
   <p>Báo cáo Chi tiết Chi phí theo Profit Center × G/L Account - Port từ ABAP ZRFV0011 (Tcode ZFV011)</p>
-  
+
   {% if error_message %}
     <div class="alert alert-danger">❌ {{ error_message }}</div>
   {% endif %}
-  
+
   {% if allowed_companies %}
     <div class="alert alert-info">
-      <strong>Company Codes bạn được truy cập:</strong> 
+      <strong>Company Codes bạn được truy cập:</strong>
       {% for code in allowed_companies %}
         <span style="display:inline-block; padding:2px 8px; background:white; border-radius:3px; margin:0 2px;">
           {{ code }}
@@ -92,30 +114,30 @@
       {% endfor %}
     </div>
   {% endif %}
-  
-  <form method="post" action="">
+
+  <form method="post" action="" id="zfv011-form">
     {% csrf_token %}
-    
+
     {% if form.non_field_errors %}
       <div class="alert alert-danger">{{ form.non_field_errors }}</div>
     {% endif %}
-    
+
     <fieldset>
       <legend>Thông tin cơ bản</legend>
-      
+
       <div class="form-row">
         <label for="{{ form.bukrs.id_for_label }}">Company Code:</label>
         {{ form.bukrs }}
         {{ form.bukrs.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.gjahr.id_for_label }}">Fiscal Year:</label>
         {{ form.gjahr }}
-        <br><small style="margin-left: 220px;">Năm tài chính (4 chữ số, vd: 2026)</small>
+        <!-- <br><small style="margin-left: 220px;">Năm tài chính (4 chữ số, vd: 2026)</small> -->
         {{ form.gjahr.errors }}
       </div>
-      
+
       <div class="form-row">
         <label>Fiscal Period:</label>
         <span class="range-pair">
@@ -125,36 +147,36 @@
         {{ form.monat_from.errors }}
         {{ form.monat_to.errors }}
       </div>
-      
+
       <div class="form-row">
         <label>Profit Center (PRCTR):</label>
         <span class="range-pair">
           {{ form.prctr_from }}<span class="sep">→</span>{{ form.prctr_to }}
         </span>
-        <br><small style="margin-left: 220px;">Để trống = tất cả Profit Centers</small>
+        <!-- <br><small style="margin-left: 220px;">Để trống = tất cả Profit Centers</small> -->
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.prlen.id_for_label }}">Summary digit of PC:</label>
         {{ form.prlen }}
         <br><small style="margin-left: 220px;">{{ form.prlen.help_text }} (Default: 5)</small>
         {{ form.prlen.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.versn.id_for_label }}">FS Version:</label>
         {{ form.versn }}
-        <br><small style="margin-left: 220px;">Financial Statement Version (Default: <code>WIN1</code>)</small>
+        <!-- <br><small style="margin-left: 220px;">Financial Statement Version (Default: <code>WIN1</code>)</small> -->
         {{ form.versn.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.ktopl.id_for_label }}">Chart of Accounts:</label>
         {{ form.ktopl }}
-        <br><small style="margin-left: 220px;">Default: <code>PCV</code></small>
+        <!-- <br><small style="margin-left: 220px;">Default: <code>PCV</code></small> -->
         {{ form.ktopl.errors }}
       </div>
-      
+
       <div class="form-row checkbox-row">
         <label>&nbsp;</label>
         {{ form.print_date_stamp }}
@@ -163,7 +185,13 @@
         </label>
       </div>
     </fieldset>
-    
+
+    <fieldset class="output-format">
+      <legend>Output Format</legend>
+      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML (xem trực tiếp)</label>
+      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
+    </fieldset>
+
     <fieldset class="collapsible">
       <details>
         <summary>
@@ -172,35 +200,35 @@
           <span class="summary-hint">(Ledger, Record Type, Version, Period, Type of Origin)</span>
         </summary>
         <div class="collapsible-content">
-      
+
       <div class="form-row">
         <label for="{{ form.glpct_rldnr.id_for_label }}">Ledger (RLDNR):</label>
         {{ form.glpct_rldnr }}
         <br><small style="margin-left: 220px;">{{ form.glpct_rldnr.help_text }}</small>
         {{ form.glpct_rldnr.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.glpct_rrcty.id_for_label }}">Record Type (RRCTY):</label>
         {{ form.glpct_rrcty }}
         <br><small style="margin-left: 220px;">{{ form.glpct_rrcty.help_text }}</small>
         {{ form.glpct_rrcty.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.glpct_rvers.id_for_label }}">Version (RVERS):</label>
         {{ form.glpct_rvers }}
         <br><small style="margin-left: 220px;">Default: <code>000</code></small>
         {{ form.glpct_rvers.errors }}
       </div>
-      
+
       <div class="form-row">
         <label for="{{ form.glpct_rpmax.id_for_label }}">Period (RPMAX):</label>
         {{ form.glpct_rpmax }}
         <br><small style="margin-left: 220px;">{{ form.glpct_rpmax.help_text }}</small>
         {{ form.glpct_rpmax.errors }}
       </div>
-      
+
       <div class="form-row">
         <label>Type of Origin (RHOART):</label>
         <span class="range-pair">
@@ -213,14 +241,7 @@
         </div>
       </details>
     </fieldset>
-    
-    <fieldset class="output-format">
-      <legend>Output Format</legend>
-      <label><input type="radio" name="output_format" value="html" checked> 🌐 HTML (xem trực tiếp)</label>
-      <label><input type="radio" name="output_format" value="excel"> 📊 Excel (.xlsx)</label>
-    </fieldset>
-    
-    <button type="submit" class="btn">▶ Chạy báo cáo</button>
+
   </form>
 </div>
 {% endblock %}

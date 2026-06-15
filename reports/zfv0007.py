@@ -37,9 +37,11 @@ from reports.core import (
     BaseReport, ReportContext,
     CompanyInfoService, ExcelRendererBase,
     SAPReportError, ValidationError,
+    SAPClient,
+    AssetMasterService, AssetTransactionService, EvalGroupTextService,
+    parse_decimal,
 )
-from reports.sap_client import SAPClient
-from reports import sap_client as sc
+from reports.sap_client import query_anep, query_anlp
 
 
 log = logging.getLogger(__name__)
@@ -49,13 +51,10 @@ log = logging.getLogger(__name__)
 # CONSTANTS
 # =============================================================================
 
-# Depreciation areas (theo ABAP CONSTANTS):
-# PA-AFAB1 = '01' (SRV legal depreciation)
-# PA-AFAB2 = '30' (PCV depreciation)
 DEFAULT_AFAB_SRV = '01'
 DEFAULT_AFAB_PCV = '30'
-DEFAULT_AFBNR = '01'   # Depreciation calculation number
-DEFAULT_ORDNR_3 = '3'  # Evaluation group 3 number
+DEFAULT_AFBNR = '01'
+DEFAULT_ORDNR_3 = '3'
 
 ZERO_DECIMAL_CURRENCIES = {'VND', 'JPY'}
 
@@ -66,12 +65,10 @@ ZERO_DECIMAL_CURRENCIES = {'VND', 'JPY'}
 
 @dataclass
 class AssetParams:
-    """Parameters cho ZFV0007 report."""
     bukrs: str
-    gjahr: str        # Fiscal year (4 digits)
-    month: str        # Period (2 digits, '01'-'12')
+    gjahr: str
+    month: str
     
-    # Optional filters (SELECT-OPTIONS - list of (sign, opt, low, high))
     anln1_from: str = ''
     anln1_to: str = ''
     anln2_from: str = ''
@@ -89,76 +86,66 @@ class AssetParams:
     adatu_from: Optional[date] = None
     adatu_to: Optional[date] = None
     
-    # Fixed value (ABAP PA-AFAB1, PA-AFAB2)
-    afab_srv: str = DEFAULT_AFAB_SRV   # '01' legal
-    afab_pcv: str = DEFAULT_AFAB_PCV   # '30' PCV
+    afab_srv: str = DEFAULT_AFAB_SRV
+    afab_pcv: str = DEFAULT_AFAB_PCV
     
     print_date_stamp: bool = False
 
 
 @dataclass
 class AssetRow:
-    """1 row output (17 cols giong ABAP)."""
-    # Asset identification
     bukrs: str = ''
-    anln1: str = ''         # Asset No
-    anln2: str = ''         # Sub No
-    anlkl: str = ''         # Asset class
-    txt50: str = ''         # Description
-    txa50: str = ''         # Description 2
-    aktiv: str = ''         # Capitalization date (YYYYMMDD)
+    anln1: str = ''
+    anln2: str = ''
+    anlkl: str = ''
+    txt50: str = ''
+    txa50: str = ''
+    aktiv: str = ''
     
-    # Vendor
     lifnr: str = ''
-    name1: str = ''         # Vendor name (from LFA1 → ADRC)
+    name1: str = ''
     
-    # Quantity / Location
     menge: Decimal = Decimal('0')
     meins: str = ''
-    stort: str = ''         # Location
-    raumn: str = ''         # Room
-    kostl: str = ''         # Cost Center
-    ord41: str = ''         # Evaluation group 1
-    ord43: str = ''         # Evaluation group 3
-    ordtx: str = ''         # EvGr text
-    vsart: str = ''         # Insurance type
-    xstil: str = ''         # Asset shutdown
-    xafabch: str = ''       # Used/new
+    stort: str = ''
+    raumn: str = ''
+    kostl: str = ''
+    ord41: str = ''
+    ord43: str = ''
+    ordtx: str = ''
+    vsart: str = ''
+    xstil: str = ''
+    xafabch: str = ''
     
-    # Useful life (SRV + PCV)
-    srv_ndjar: str = ''     # Useful life years for SRV
-    srv_ndper: str = ''     # ... months
+    srv_ndjar: str = ''
+    srv_ndper: str = ''
     pcv_ndjar: str = ''
     pcv_ndper: str = ''
     
-    # Depreciation keys
     srv_afasl: str = ''
     pcv_afasl: str = ''
     
-    # Values (Decimal)
-    z_val: Decimal = Decimal('0')          # Acquisition value (ANLC.ANSWL)
-    srv_bchwrt: Decimal = Decimal('0')     # Book value beg for SRV
-    pcv_bchwrt: Decimal = Decimal('0')     # Book value beg for PCV
-    srv_afa: Decimal = Decimal('0')        # Cumulative dep for SRV (KNAFA)
-    pcv_afa: Decimal = Decimal('0')        # Cumulative dep for PCV
-    srv_dep: Decimal = Decimal('0')        # YTD dep for SRV (NAFAG)
-    pcv_dep: Decimal = Decimal('0')        # YTD dep for PCV
-    srv_mon_dep: Decimal = Decimal('0')    # Monthly dep for SRV (NAFAZ)
-    pcv_mon_dep: Decimal = Decimal('0')    # Monthly dep for PCV
-    srv_net: Decimal = Decimal('0')        # Book value end for SRV
-    pcv_net: Decimal = Decimal('0')        # Book value end for PCV
+    z_val: Decimal = Decimal('0')
+    srv_bchwrt: Decimal = Decimal('0')
+    pcv_bchwrt: Decimal = Decimal('0')
+    srv_afa: Decimal = Decimal('0')
+    pcv_afa: Decimal = Decimal('0')
+    srv_dep: Decimal = Decimal('0')
+    pcv_dep: Decimal = Decimal('0')
+    srv_mon_dep: Decimal = Decimal('0')
+    pcv_mon_dep: Decimal = Decimal('0')
+    srv_net: Decimal = Decimal('0')
+    pcv_net: Decimal = Decimal('0')
     
-    # PCV depreciation base value (ANLBZW.BZWPRZ * Z_VAL / 100)
     pcv_bzwprz: Decimal = Decimal('0')
 
 
 @dataclass
 class AssetSummary:
-    """Total summary."""
     z_val: Decimal = Decimal('0')
-    srv_dep: Decimal = Decimal('0')      # Current year YTD dep
+    srv_dep: Decimal = Decimal('0')
     pcv_dep: Decimal = Decimal('0')
-    srv_afa: Decimal = Decimal('0')      # TOTAL accumulated dep (used in display)
+    srv_afa: Decimal = Decimal('0')
     pcv_afa: Decimal = Decimal('0')
     srv_net: Decimal = Decimal('0')
     pcv_net: Decimal = Decimal('0')
@@ -166,33 +153,23 @@ class AssetSummary:
 
 @dataclass
 class AssetReportData:
-    """All data cho template render."""
     has_data: bool = True
     error_message: str = ''
     bukrs: str = ''
     company_name: str = ''
     gjahr: str = ''
     month: str = ''
-    period_label: str = ''        # vd "May 2026"
-    srv_currency: str = ''        # SRV area currency (T093B)
-    pcv_currency: str = ''        # PCV area currency
+    period_label: str = ''
+    srv_currency: str = ''
+    pcv_currency: str = ''
     rows: list = field(default_factory=list)
     summary: AssetSummary = field(default_factory=AssetSummary)
     print_date: str = ''
     
-    # Pagination
     rows_per_page: int = 30
     
     @property
     def pages(self) -> list[dict]:
-        """
-        Chia rows thanh pages cho display (giong SAP report co PAGE:N).
-        
-        Returns list of dicts:
-          [{'page_num': 1, 'rows': [...], 'is_last': False}, ...]
-        
-        Total row chi show o page cuoi.
-        """
         if not self.rows:
             return []
         
@@ -218,38 +195,22 @@ class AssetReportData:
 # =============================================================================
 
 class AssetParamsForm(forms.Form):
-    """Selection screen form cho ZFV0007."""
     
-    # Required - Z02
     bukrs = forms.CharField(
-        label='Company Code',
-        max_length=4,
-        required=True,
-        initial='V010',
+        label='Company Code', max_length=4, required=True, initial='V010',
         widget=forms.TextInput(attrs={'placeholder': 'V010'}),
     )
     gjahr = forms.CharField(
-        label='Fiscal Year',
-        max_length=4,
-        required=True,
+        label='Fiscal Year', max_length=4, required=True,
         widget=forms.TextInput(attrs={'placeholder': 'Fiscal Year'}),
     )
     month = forms.CharField(
-        label='Period (Month)',
-        max_length=2,
-        required=True,
+        label='Period (Month)', max_length=2, required=True,
         widget=forms.TextInput(attrs={'placeholder': 'Fiscal Period'}),
     )
     
     @staticmethod
     def _current_fiscal_period():
-        """
-        Calculate current fiscal period for Japanese FY (April-March).
-        
-        Returns: (fiscal_year_str, fiscal_period_padded)
-        - April-December → period 01-09 of current calendar year as FY
-        - January-March  → period 10-12 of (current calendar year - 1) as FY
-        """
         today = date.today()
         if today.month >= 4:
             fiscal_period = today.month - 3
@@ -262,27 +223,20 @@ class AssetParamsForm(forms.Form):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         
-        # Set dynamic defaults for current fiscal year + period (Japanese FY April-March)
         fiscal_year, fiscal_period = self._current_fiscal_period()
         
-        # Set initial values at field level
         self.fields['gjahr'].initial = fiscal_year
         self.fields['month'].initial = fiscal_period
         
-        # Override self.initial dict (form-level initial - HIGHEST priority for unbound forms)
-        # This beats any initial dict passed from the view, ensuring fiscal period is used
-        # (not calendar month) for bukrs/gjahr/month fields.
         if not self.is_bound:
             self.initial['bukrs'] = self.initial.get('bukrs') or 'V010'
             self.initial['gjahr'] = fiscal_year
             self.initial['month'] = fiscal_period
             
-            # Also force widget attrs (defense in depth)
             self.fields['bukrs'].widget.attrs['value'] = self.initial['bukrs']
             self.fields['gjahr'].widget.attrs['value'] = fiscal_year
             self.fields['month'].widget.attrs['value'] = fiscal_period
     
-    # Z01 - SELECT-OPTIONS as ranges (from/to)
     anln1_from = forms.CharField(label='Asset No from', max_length=12, required=False)
     anln1_to = forms.CharField(label='Asset No to', max_length=12, required=False)
     anln2_from = forms.CharField(label='Sub No from', max_length=4, required=False)
@@ -300,24 +254,17 @@ class AssetParamsForm(forms.Form):
     adatu_from = forms.DateField(label='Validity from', required=False)
     adatu_to = forms.DateField(label='Validity to', required=False)
     
-    # Z04 - Fixed values
     afab_srv = forms.CharField(
-        label='Depreciation area (SRV legal)',
-        max_length=2,
-        required=True,
+        label='Depreciation area (SRV legal)', max_length=2, required=True,
         initial=DEFAULT_AFAB_SRV,
     )
     afab_pcv = forms.CharField(
-        label='Depreciation area (PCV)',
-        max_length=2,
-        required=True,
+        label='Depreciation area (PCV)', max_length=2, required=True,
         initial=DEFAULT_AFAB_PCV,
     )
     
     print_date_stamp = forms.BooleanField(
-        label='Print date stamp',
-        required=False,
-        initial=False,
+        label='Print date stamp', required=False, initial=False,
     )
     
     def clean_bukrs(self):
@@ -350,45 +297,40 @@ class AssetParamsForm(forms.Form):
 # =============================================================================
 
 class AssetAggregator:
-    """
-    Implementation cua ABAP logic:
-      GET ANLAV  → load ANLA + apply filters
-      GET ANLB   → join with depreciation terms (2 areas)
-      GET ANLCV  → join with asset values
-      GET ANLP   → join with monthly depreciation
-      Calculate per asset → AssetRow
-    """
     
     def __init__(self, params: AssetParams, sap_client):
         self.params = params
         self.sap = sap_client
         
-        # Loaded data caches
         self.anla_rows = []
-        self.anlb_by_key = {}      # (ANLN1, ANLN2, AFABE) → row
-        self.anlc_by_key = {}      # (ANLN1, ANLN2, AFABE) → row
-        self.anlp_by_key = {}      # (ANLN1, ANLN2, AFABER) → row
-        self.anlv_by_key = {}      # (ANLN1, ANLN2) → row
-        self.anlz_by_key = {}      # (ANLN1, ANLN2) → row (latest BDATU - cost center, location)
-        self.anlbzw_by_key = {}    # (ANLN1, ANLN2) → row (for PCV area)
-        self.t087t_by_ord = {}     # ORD4X → ORDTX
-        self.lfa1_adrnr = {}       # LIFNR → ADRNR
-        self.adrc_name1 = {}       # ADRNR → NAME1
-        self.t093b_currency = {}   # AFABE → WAERS
+        self.anlb_by_key = {}
+        self.anlc_by_key = {}
+        self.anlp_by_key = {}
+        self.anlp_nafap = {}
+        self.anlp_start = {}
+        self.anlv_by_key = {}
+        self.anlz_by_key = {}
+        self.anlbzw_by_key = {}
+        self.t087t_by_ord = {}
+        self.lifnr_name: dict[str, str] = {}  # LIFNR -> NAME1 (gop LFA1+ADRC)
+        self.t093b_currency = {}
+        # ANEP adjustment: tong ANBTR cua nam bao cao xay ra SAU period (BZDAT > period_end)
+        # key = (ANLN1, ANLN2, AFABE) -> Decimal. Dung de loai transaction chua toi period
+        # khoi z_val (acquisition value), khop logic ANLCV/FI_AA_VALUES_CALCULATE.
+        self.anep_future_adj: dict[tuple, Decimal] = {}
+        self.anep_bzdat_by_lnran: dict[tuple, str] = {}
+        # ANEA write-back: tong NAFAV cua retirement (BZDAT <= period_end) -> cong vao dep.
+        self.anea_writeback: dict[tuple, Decimal] = {}
         
-        # Result
         self.rows: list[AssetRow] = []
         self.summary = AssetSummary()
     
     def execute(self) -> AssetReportData:
-        """Run report - returns AssetReportData."""
         log.info(f"[ZFV0007] Start - bukrs={self.params.bukrs} "
                  f"period={self.params.gjahr}/{self.params.month}")
         
-        # 1. Load currencies
         self._load_currencies()
         
-        # 2. Load assets (ANLA + filters)
         self._load_anla()
         if not self.anla_rows:
             return AssetReportData(
@@ -397,17 +339,17 @@ class AssetAggregator:
                 bukrs=self.params.bukrs,
             )
         
-        # 3. Load related tables
         self._load_anlb()
         self._load_anlc()
         self._load_anlp()
+        self._load_anep()
+        self._load_anea()
         self._load_anlv()
         self._load_anlz()
         self._load_anlbzw()
         self._load_t087t()
         self._load_vendor_names()
         
-        # 4. Build AssetRows
         self._build_rows()
         
         if not self.rows:
@@ -417,10 +359,8 @@ class AssetAggregator:
                 bukrs=self.params.bukrs,
             )
         
-        # 5. Build summary
         self._build_summary()
         
-        # 6. Prepare display data
         return self._build_report_data()
     
     # ---------------------------------------------------------------
@@ -429,17 +369,37 @@ class AssetAggregator:
     
     def _load_currencies(self):
         """T093B → currency per depreciation area."""
-        result = sc.get_t093b_currency(
+        self.t093b_currency = AssetMasterService.get_currencies(
             self.sap,
             bukrs=self.params.bukrs,
             afabe_list=[self.params.afab_srv, self.params.afab_pcv],
         )
-        self.t093b_currency = result
-        log.info(f"[ZFV0007] Currencies: SRV={result.get(self.params.afab_srv)}, "
-                 f"PCV={result.get(self.params.afab_pcv)}")
+        log.info(f"[ZFV0007] Currencies: SRV={self.t093b_currency.get(self.params.afab_srv)}, "
+                 f"PCV={self.t093b_currency.get(self.params.afab_pcv)}")
     
     def _load_anla(self):
-        """Load assets matching all filters."""
+        """Load assets matching all filters.
+        
+        Strategy: load all assets cho BUKRS (with probe_optional cho V010 missing fields),
+        roi filter Python-side cho SELECT-OPTIONS (ANLN1/ANLN2/ANLKL/LIFNR/KOSTL/STORT)
+        va date ranges (AKTIV/ADATU).
+        """
+        # Fields needed: core + optional (probe will skip missing fields in V010)
+        fields = [
+            'BUKRS', 'ANLN1', 'ANLN2', 'ANLKL', 'TXT50', 'TXA50',
+            'AKTIV', 'LIFNR', 'MENGE', 'MEINS',
+            # Optional - may not exist in V010 S/4HANA (moved to ANLZ)
+            'LIEFE', 'STORT', 'RAUMN', 'KOSTL', 'ORD41', 'ORD43',
+            'XSTIL', 'XAFABCH', 'ADATU', 'DEAKT', 'XLOEV',
+        ]
+        
+        rows = AssetMasterService.get_assets(
+            self.sap,
+            bukrs=self.params.bukrs,
+            fields=fields,
+            probe_optional=True,
+        )
+        
         # Build SELECT-OPTIONS lists tu range
         def _range_opt(low, high):
             if not low and not high:
@@ -457,30 +417,68 @@ class AssetAggregator:
         kostl_opts = _range_opt(self.params.kostl_from, self.params.kostl_to)
         stort_opts = _range_opt(self.params.stort_from, self.params.stort_to)
         
-        # Format dates
         def _fmt_date(d):
-            return d.strftime('%Y%m%d') if d else None
+            return d.strftime('%Y%m%d') if d else ''
         
-        rows = sc.get_anla_full_data(
-            self.sap,
-            bukrs_list=[self.params.bukrs],
-            anln1_options=anln1_opts,
-            anln2_options=anln2_opts,
-            aktiv_from=_fmt_date(self.params.aktiv_from),
-            aktiv_to=_fmt_date(self.params.aktiv_to),
-            anlkl_options=anlkl_opts,
-            lifnr_options=lifnr_opts,
-            kostl_options=kostl_opts,
-            stort_options=stort_opts,
-            adatu_from=_fmt_date(self.params.adatu_from),
-            adatu_to=_fmt_date(self.params.adatu_to),
-        )
-        self.anla_rows = rows
-        log.info(f"[ZFV0007] ANLA loaded: {len(rows)} assets")
+        aktiv_from = _fmt_date(self.params.aktiv_from)
+        aktiv_to = _fmt_date(self.params.aktiv_to)
+        adatu_from = _fmt_date(self.params.adatu_from)
+        adatu_to = _fmt_date(self.params.adatu_to)
+        
+        # Filter Python-side - SELECT-OPTIONS semantics
+        def _matches_options(value, options):
+            if not options:
+                return True
+            for sign, opt, low, high in options:
+                if opt == 'BT':
+                    if low <= value <= high:
+                        return True
+                elif opt == 'GE':
+                    if value >= low:
+                        return True
+                elif opt == 'LE':
+                    if value <= (high or low):
+                        return True
+                else:  # EQ
+                    if value == low:
+                        return True
+            return False
+        
+        filtered = []
+        for r in rows:
+            if not _matches_options(r.get('ANLN1', '').strip(), anln1_opts):
+                continue
+            if not _matches_options(r.get('ANLN2', '').strip(), anln2_opts):
+                continue
+            if not _matches_options(r.get('ANLKL', '').strip(), anlkl_opts):
+                continue
+            if not _matches_options(r.get('LIFNR', '').strip(), lifnr_opts):
+                continue
+            if not _matches_options(r.get('KOSTL', '').strip(), kostl_opts):
+                continue
+            if not _matches_options(r.get('STORT', '').strip(), stort_opts):
+                continue
+            
+            aktiv = r.get('AKTIV', '').strip()
+            if aktiv_from and aktiv and aktiv < aktiv_from:
+                continue
+            if aktiv_to and aktiv and aktiv > aktiv_to:
+                continue
+            
+            adatu = r.get('ADATU', '').strip()
+            if adatu_from and adatu and adatu < adatu_from:
+                continue
+            if adatu_to and adatu and adatu > adatu_to:
+                continue
+            
+            filtered.append(r)
+        
+        self.anla_rows = filtered
+        log.info(f"[ZFV0007] ANLA loaded: {len(filtered)} assets (from {len(rows)} raw)")
     
     def _load_anlb(self):
         """Load depreciation terms cho 2 areas."""
-        self.anlb_by_key = sc.get_anlb_data(
+        self.anlb_by_key = AssetMasterService.get_depreciation_terms(
             self.sap,
             bukrs=self.params.bukrs,
             afabe_list=[self.params.afab_srv, self.params.afab_pcv],
@@ -489,7 +487,7 @@ class AssetAggregator:
     
     def _load_anlc(self):
         """Load asset values cho fiscal year."""
-        self.anlc_by_key = sc.get_anlc_data(
+        self.anlc_by_key = AssetTransactionService.get_cumulative_values(
             self.sap,
             bukrs=self.params.bukrs,
             gjahr=self.params.gjahr,
@@ -499,20 +497,246 @@ class AssetAggregator:
         
     
     def _load_anlp(self):
-        """Load monthly depreciation values."""
-        self.anlp_by_key = sc.get_anlp_data(
-            self.sap,
-            bukrs=self.params.bukrs,
-            gjahr=self.params.gjahr,
-            period=self.params.month,
-            afaber_list=[self.params.afab_srv, self.params.afab_pcv],
-            afbnr=DEFAULT_AFBNR,
+        """Load ANLP (periodic depreciation) - SUM theo (asset, area, period).
+        
+        ANLP co the co NHIEU ban ghi cho cung (ANLN1, ANLN2, AFABER, PERAF):
+          - AFBNR (sequence/run number): 1 period co the chay depreciation nhieu lan
+            (run thuong + run dieu chinh). VD asset mua giua ky: period 1 co AFBNR=1
+            (catch-up nhieu thang) + AFBNR=2 (dieu chinh) -> phai CONG ca hai.
+          - LNANL (sub-record): 1 transaction co the tach thanh nhieu dong.
+        
+        Code cu dung key (ANLN1,ANLN2,AFABER,PERAF) luu 1 record -> ban ghi sau GHI DE
+        ban ghi truoc -> bo sot AFBNR=2 / LNANL=1 -> dep YTD sai (vd asset 1011000271
+        period 1 co AFBNR 1=-383.26 va 2=+193.15; chi lay 1 -> du ~1 thang).
+        
+        Fix: load TAT CA ban ghi (khong filter AFBNR), CONG DON NAFAZ vao key
+        (ANLN1, ANLN2, AFABER, PERAF). Luu dict {key: {'NAFAZ': tong}} de tuong thich
+        cach dung cu (_sum_anlp_for_year va mon doc .get('NAFAZ')).
+        """
+        self.anlp_by_key = {}
+        self.anlp_nafap = {}      # (anln1,anln2,afaber) -> NAFAP (planned ca nam)
+        self.anlp_start = {}      # (anln1,anln2,afaber) -> period dau tien co ANLP (int)
+        period_int = int(self.params.month)
+        period_list = [str(p).zfill(3) for p in range(1, period_int + 1)]
+        afaber_list = [self.params.afab_srv, self.params.afab_pcv]
+        
+        # Load truc tiep, KHONG filter AFBNR (de lay het cac run + sub-record).
+        # NAFAP = planned ordinary dep CA NAM (giong nhau moi period) - dung de tinh
+        # planned dep cho period CHUA chay depreciation run.
+        anlp_fields = [
+            'BUKRS', 'ANLN1', 'ANLN2', 'GJAHR',
+            'PERAF', 'AFBNR', 'AFABER', 'NAFAZ', 'NAFAP',
+        ]
+        from reports.sap_client import WhereConditionBuilder
+        builder = WhereConditionBuilder()
+        conditions = [
+            builder.eq('BUKRS', [self.params.bukrs]),
+            builder.eq('GJAHR', [self.params.gjahr]),
+            builder.eq('PERAF', period_list),
+            builder.eq('AFABER', afaber_list),
+        ]
+        where = builder.merge(conditions)
+        try:
+            rows = self.sap.read_table('ANLP', anlp_fields, where=where)
+        except Exception as e:
+            log.warning(f"[ZFV0007] ANLP load failed: {str(e)[:120]}")
+            self.anlp_by_key = {}
+            return
+        
+        sum_by_key: dict[tuple, Decimal] = {}
+        nafap_by_period: dict[tuple, Decimal] = {}  # (anln1,anln2,afaber,peraf) -> sum NAFAP cac SNo
+        for r in rows:
+            anln1 = (r.get('ANLN1', '') or '').strip()
+            anln2 = (r.get('ANLN2', '') or '').strip()
+            afaber = (r.get('AFABER', '') or '').strip()
+            peraf = (r.get('PERAF', '') or '').strip()
+            if not anln1 or not peraf:
+                continue
+            nafaz = parse_decimal(r.get('NAFAZ', '0'))
+            key = (anln1, anln2, afaber, peraf)
+            sum_by_key[key] = sum_by_key.get(key, Decimal('0')) + nafaz
+            # NAFAP: SUM cac SNo (LNANL) trong cung period (asset co nhieu sub-record,
+            # moi sub-record co NAFAP rieng - phai cong het giong NAFAZ).
+            nafap_by_period[key] = nafap_by_period.get(key, Decimal('0')) + parse_decimal(r.get('NAFAP', '0'))
+            # start period = period nho nhat co ANLP
+            akey = (anln1, anln2, afaber)
+            try:
+                p_int = int(peraf)
+                if akey not in self.anlp_start or p_int < self.anlp_start[akey]:
+                    self.anlp_start[akey] = p_int
+            except ValueError:
+                pass
+        
+        # NAFAP cua asset = sum NAFAP cac SNo cua period START (planned ca nam, giong
+        # nhau moi period nhung khac theo SNo nen phai sum trong 1 period).
+        for (anln1, anln2, afaber, peraf), nafap_sum in nafap_by_period.items():
+            akey = (anln1, anln2, afaber)
+            start = self.anlp_start.get(akey)
+            if start is not None and int(peraf) == start:
+                self.anlp_nafap[akey] = nafap_sum
+        
+        # Luu dict tuong thich: {key: {'NAFAZ': tong da cong don}}
+        self.anlp_by_key = {k: {'NAFAZ': v} for k, v in sum_by_key.items()}
+        log.info(
+            f"[ZFV0007] ANLP loaded: {len(rows)} raw rows -> "
+            f"{len(self.anlp_by_key)} (asset,area,period) keys (NAFAZ summed)"
         )
-        log.info(f"[ZFV0007] ANLP loaded: {len(self.anlp_by_key)} records")
+    
+    def _load_anep(self):
+        """Load ANEP (asset line items - RAW table) de tinh chinh xac z_val theo period.
+        
+        Van de: ANLC.ANSWL la transaction CA NAM (gom acquisition + retirement cua
+        nam bao cao). Khi z_val = KANSW + ANSWL, neu transaction xay ra SAU period
+        bao cao (vd retire BZDAT=01.05 = period 2, dang xem period 1) thi ANSWL da
+        cong/tru nham transaction chua toi period -> z_val sai.
+        
+        ABAP dung view ANLCV (qua FI_AA_VALUES_CALCULATE) tinh ANSW_GJE chi den period
+        yeu cau, dua tren ANEP.BZDAT <= ngay cuoi period. Ta tai tao chinh xac bang
+        cach: tong ANBTR cua nam bao cao co BZDAT > period_end (transaction "tuong lai"
+        so voi period) -> TRU khoi (KANSW + ANSWL):
+        
+            z_val = KANSW + ANSWL - sum(ANEP.ANBTR nam nay co BZDAT > period_end)
+        
+        Cong thuc nay dung cho CA HAI tinh huong:
+          - retire BZDAT > period_end: tru ANSWL retirement (giu gross z_val)
+          - retire BZDAT <= period_end: adj=0, z_val = KANSW+ANSWL (da tru retirement)
+        
+        QUAN TRONG: dung ANEP THO (RFC-readable, da kiem qua SE16), KHONG dung ANEPV
+        (view, khong RFC-readable tren V010). query_anep co san trong sap_client nhung
+        default fields khong co BZDAT -> truyen fields rieng.
+        
+        Asset khong co transaction nam nay -> adj=0 -> z_val giu nguyen (an toan).
+        """
+        self.anep_future_adj = {}
+        self.anep_bzdat_by_lnran = {}  # (anln1,anln2,afabe,lnran) -> BZDAT, de join ANEA
+        period_end = self._period_end_date()
+        if not period_end:
+            log.info("[ZFV0007] ANEP skipped: khong xac dinh duoc period_end")
+            return
+        
+        # ANEP raw fields - PHAI co BZDAT (Asset Value Date) de so voi period_end,
+        # ANBTR (transaction amount, signed), AFABE (area), LNRAN (de join ANEA).
+        anep_fields = [
+            'BUKRS', 'ANLN1', 'ANLN2', 'GJAHR', 'AFABE',
+            'LNRAN', 'BWASL', 'ANBTR', 'BZDAT',
+        ]
+        try:
+            rows = query_anep(
+                self.sap,
+                bukrs=self.params.bukrs,
+                gjahr=self.params.gjahr,
+                afabe_list=[self.params.afab_srv, self.params.afab_pcv],
+                fields=anep_fields,
+            )
+        except Exception as e:
+            log.warning(
+                f"[ZFV0007] ANEP load failed ({e}); z_val retirement co the sai "
+                f"cho asset thanh ly."
+            )
+            return
+        
+        if not rows:
+            log.info("[ZFV0007] ANEP rong (khong co transaction nam bao cao).")
+            return
+        
+        future_count = 0
+        for r in rows:
+            anln1 = (r.get('ANLN1', '') or '').strip()
+            anln2 = (r.get('ANLN2', '') or '').strip()
+            afabe = (r.get('AFABE', '') or '').strip()
+            lnran = (r.get('LNRAN', '') or '').strip()
+            bzdat = (r.get('BZDAT', '') or '').strip()
+            if not anln1:
+                continue
+            # Luu BZDAT theo LNRAN de _load_anea join (biet transaction xay ra khi nao)
+            if lnran:
+                self.anep_bzdat_by_lnran[(anln1, anln2, afabe, lnran)] = bzdat
+            # z_val adjustment: tinh transaction xay ra SAU ngay cuoi period
+            if not bzdat or bzdat <= period_end:
+                continue
+            anbtr = r.get('ANBTR', Decimal('0'))
+            if not isinstance(anbtr, Decimal):
+                anbtr = parse_decimal(anbtr)
+            key = (anln1, anln2, afabe)
+            self.anep_future_adj[key] = self.anep_future_adj.get(key, Decimal('0')) + anbtr
+            future_count += 1
+        
+        log.info(
+            f"[ZFV0007] ANEP loaded: {len(rows)} rows, "
+            f"{future_count} transaction sau period -> "
+            f"{len(self.anep_future_adj)} asset-area dieu chinh z_val "
+            f"(cutoff={period_end})"
+        )
+    
+    def _load_anea(self):
+        """Load ANEA (proportional values) de lay WRITE-BACK khau hao khi thanh ly.
+        
+        Khi asset thanh ly giua nam, phan accumulated depreciation tuong ung duoc
+        HOAN LAI (write-back). ANEA luu phan nay o 2 field, deu thuoc "ordinary dep":
+          - NAFAV = "Ordinary dep. PY" (Prior Year): dep luy ke cac nam TRUOC, hoan lai.
+          - NAFAL = "Ordinary dep. CY" (Current Year): dep cua NAM HIEN TAI den luc
+            thanh ly, cung hoan lai.
+        Ca hai KHONG co trong ANLP (ANLP chi co khau hao ke hoach theo period, deu am).
+        
+        ABAP: SRV_DEP = ANLCV-AFA_GJE = sum(ANLP.NAFAZ) + (NAFAV + NAFAL) cua retirement.
+        Vi du asset 1003013268: ANLP=-1579.37, NAFAV=+17648.57, NAFAL=+608.57
+        -> dep = +16677.77 (DUONG, khop SAP).
+        
+        Chi cong cua transaction da xay ra (BZDAT <= period_end), join ANEA voi ANEP
+        qua LNRAN de biet BZDAT.
+        """
+        self.anea_writeback = {}  # (anln1,anln2,afabe) -> sum (NAFAV + NAFAL)
+        period_end = self._period_end_date()
+        if not period_end:
+            return
+        try:
+            from reports.sap_client import query_anea
+            rows = query_anea(
+                self.sap,
+                bukrs=self.params.bukrs,
+                gjahr=self.params.gjahr,
+                afabe_list=[self.params.afab_srv, self.params.afab_pcv],
+                fields=['BUKRS', 'ANLN1', 'ANLN2', 'GJAHR', 'LNRAN', 'AFABE',
+                        'NAFAV', 'NAFAL'],
+            )
+        except Exception as e:
+            log.warning(f"[ZFV0007] ANEA load failed ({e}); write-back retirement bo qua.")
+            return
+        
+        if not rows:
+            log.info("[ZFV0007] ANEA rong (khong co write-back).")
+            return
+        
+        applied = 0
+        for r in rows:
+            anln1 = (r.get('ANLN1', '') or '').strip()
+            anln2 = (r.get('ANLN2', '') or '').strip()
+            afabe = (r.get('AFABE', '') or '').strip()
+            lnran = (r.get('LNRAN', '') or '').strip()
+            if not anln1:
+                continue
+            # Write-back = ordinary dep PY (NAFAV) + ordinary dep CY (NAFAL)
+            nafav = parse_decimal(r.get('NAFAV', '0'))
+            nafal = parse_decimal(r.get('NAFAL', '0'))
+            wb = nafav + nafal
+            if wb == 0:
+                continue
+            # Chi cong write-back cua transaction da xay ra (BZDAT <= period_end).
+            bzdat = self.anep_bzdat_by_lnran.get((anln1, anln2, afabe, lnran), '')
+            if bzdat and bzdat > period_end:
+                continue  # transaction tuong lai - chua phan anh tai period N
+            key = (anln1, anln2, afabe)
+            self.anea_writeback[key] = self.anea_writeback.get(key, Decimal('0')) + wb
+            applied += 1
+        
+        log.info(
+            f"[ZFV0007] ANEA loaded: {len(rows)} rows, {applied} write-back applied -> "
+            f"{len(self.anea_writeback)} asset-area co write-back retirement"
+        )
     
     def _load_anlv(self):
-        """Load time-dependent allocation (for insurance type)."""
-        self.anlv_by_key = sc.get_anlv_data(
+        """Load ANLV insurance - service tu filter latest BDATU per asset."""
+        self.anlv_by_key = AssetMasterService.get_insurance(
             self.sap,
             bukrs=self.params.bukrs,
         )
@@ -524,15 +748,15 @@ class AssetAggregator:
         
         Trong V010 system, cac fields KOSTL/STORT/RAUMN nam o ANLZ chu khong phai ANLA.
         """
-        self.anlz_by_key = sc.get_anlz_data(
+        self.anlz_by_key = AssetMasterService.get_time_dep_allocation(
             self.sap,
             bukrs=self.params.bukrs,
         )
         log.info(f"[ZFV0007] ANLZ loaded: {len(self.anlz_by_key)} records")
     
     def _load_anlbzw(self):
-        """Load PCV base value percentage."""
-        self.anlbzw_by_key = sc.get_anlbzw_data(
+        """Load PCV base value percentage (with BZWPRZ integer recovery)."""
+        self.anlbzw_by_key = AssetTransactionService.get_base_value_pct(
             self.sap,
             bukrs=self.params.bukrs,
             afabe=self.params.afab_pcv,
@@ -542,7 +766,7 @@ class AssetAggregator:
     
     def _load_t087t(self):
         """Load evaluation group 3 short texts."""
-        self.t087t_by_ord = sc.get_t087t_data(
+        self.t087t_by_ord = EvalGroupTextService.get_texts(
             self.sap,
             ordnr=DEFAULT_ORDNR_3,
             spras='E',
@@ -550,8 +774,11 @@ class AssetAggregator:
         log.info(f"[ZFV0007] T087T loaded: {len(self.t087t_by_ord)} records")
     
     def _load_vendor_names(self):
-        """Load vendor names via LFA1 → ADRC."""
-        # Collect unique LIFNR
+        """Load vendor names via AssetMasterService (LFA1 + ADRC, latest DATE_FROM).
+        
+        Service tra ve dict {LIFNR: NAME1} truc tiep (da gop LFA1->ADRNR->ADRC NAME1
+        va filter latest DATE_FROM). Don gian hon so voi cu (2 dict lfa1_adrnr + adrc_name1).
+        """
         lifnrs = set()
         for row in self.anla_rows:
             lifnr = row.get('LIFNR', '').strip()
@@ -561,58 +788,73 @@ class AssetAggregator:
         if not lifnrs:
             return
         
-        # LFA1 → ADRNR
-        self.lfa1_adrnr = sc.get_lfa1_adrnr(self.sap, list(lifnrs))
-        
-        # ADRC → NAME1
-        adrnrs = list(set(v for v in self.lfa1_adrnr.values() if v))
-        if adrnrs:
-            self.adrc_name1 = sc.get_adrc_name1(self.sap, adrnrs)
-        
-        log.info(f"[ZFV0007] Vendor names: {len(self.adrc_name1)} resolved")
+        self.lifnr_name = AssetMasterService.get_vendor_names(
+            self.sap, lifnr_list=sorted(lifnrs),
+        )
+        log.info(f"[ZFV0007] Vendor names: {len(self.lifnr_name)} resolved")
     
     # ---------------------------------------------------------------
     # Build rows
     # ---------------------------------------------------------------
     
+    def _period_end_date(self) -> str:
+        """Ngay cuoi (YYYYMMDD) cua period bao cao, theo lich tai chinh Nhat.
+        
+        Period 1 = April. Period p:
+          - 1..9  : calendar month = p + 3, nam = gjahr
+          - 10..12: calendar month = p - 9, nam = gjahr + 1
+        Dung de loc asset capitalize SAU period bao cao (chua active).
+        """
+        from calendar import monthrange
+        try:
+            gjahr = int(self.params.gjahr)
+            period = int(self.params.month)
+        except (ValueError, TypeError):
+            return ''
+        if 1 <= period <= 9:
+            cy, cm = gjahr, period + 3
+        elif 10 <= period <= 12:
+            cy, cm = gjahr + 1, period - 9
+        else:
+            return ''
+        last = monthrange(cy, cm)[1]
+        return f"{cy:04d}{cm:02d}{last:02d}"
+    
     def _build_rows(self):
-        """
-        Build AssetRow tu cac data da load.
-        
-        SAP report filter logic (giong ABAP CHECK):
-        1. Skip asset bi DEACTIVATED (ANLA.DEAKT not empty/zero)
-        2. Skip asset MARKED FOR DELETION (ANLA.XLOEV = 'X')
-        3. Skip neu TAT CA 5 values = 0:
-          * z_val (Acquisition value)
-          * srv_afa / pcv_afa (Total accumulated dep)
-          * srv_net / pcv_net (Book value end)
-        
-        Note: DEAKT va XLOEV co the khong access duoc trong system V010 (RFC restriction).
-        Code probe tu dong va se filter neu fields co data.
-        """
-        skipped_deact = 0
-        skipped_deleted = 0
+        # ABAP ZRFV0007 (GET ANLAV LATE) chi co MOT dieu kien bo dong:
+        #   CHECK NOT Z_VAL  IS INITIAL
+        #    OR   NOT SRV_DEP IS INITIAL
+        #    OR   NOT SRV_NET IS INITIAL
+        #    OR   NOT PCV_DEP IS INITIAL
+        #    OR   NOT PCV_NET IS INITIAL.
+        # Tuc: giu dong neu BAT KY mot trong cac gia tri tren khac 0.
+        #
+        # ABAP KHONG loc theo DEAKT (deactivation) hay XLOEV (deletion flag):
+        #  - Asset da thanh ly nhung con accumulated dep van duoc liet ke
+        #    (z_val != 0) -> truoc day bi skip nham vi dieu kien DEAKT.
+        #
+        # LUU Y: dieu kien dung srv_DEP/pcv_DEP (current YTD theo period),
+        # KHONG dung srv_AFA/pcv_AFA (accumulated tu nhieu nam) - khop ABAP.
+        #
+        # Loc cap-date: asset capitalize SAU period bao cao chua active.
+        # Trong ABAP, view ANLCV tra ANSW_GJE=0 cho asset chua toi period nen
+        # chung tu roi qua keep-condition. Python lay KANSW tho (gia tri cuoi
+        # nam) nen z_val != 0 -> phai loc tuong minh theo AKTIV de khop SAP.
+        period_end = self._period_end_date()
         skipped_zero = 0
+        skipped_future = 0
         
         for anla_row in self.anla_rows:
-            # Filter #1: Skip deactivated assets
-            deakt = anla_row.get('DEAKT', '').strip()
-            if deakt and deakt != '00000000':
-                skipped_deact += 1
-                continue
-            
-            # Filter #2: Skip deleted assets
-            xloev = anla_row.get('XLOEV', '').strip()
-            if xloev == 'X':
-                skipped_deleted += 1
+            aktiv = anla_row.get('AKTIV', '').strip()
+            if period_end and aktiv and aktiv > period_end:
+                skipped_future += 1
                 continue
             
             asset_row = self._build_asset_row(anla_row)
             
-            # Filter #3: All values = 0 → skip
             if (asset_row.z_val == 0 and
-                asset_row.srv_afa == 0 and asset_row.srv_net == 0 and
-                asset_row.pcv_afa == 0 and asset_row.pcv_net == 0):
+                asset_row.srv_dep == 0 and asset_row.srv_net == 0 and
+                asset_row.pcv_dep == 0 and asset_row.pcv_net == 0):
                 skipped_zero += 1
                 continue
             
@@ -620,12 +862,11 @@ class AssetAggregator:
         
         log.info(
             f"[ZFV0007] _build_rows: {len(self.rows)} included | "
-            f"skipped: {skipped_deact} deactivated, {skipped_deleted} deleted, "
-            f"{skipped_zero} zero-values"
+            f"skipped: {skipped_zero} zero-values, "
+            f"{skipped_future} capitalized-after-period (cutoff={period_end})"
         )
     
     def _build_asset_row(self, anla: dict) -> AssetRow:
-        """Build 1 AssetRow tu 1 ANLA record + join with other tables."""
         anln1 = anla.get('ANLN1', '').strip()
         anln2 = anla.get('ANLN2', '').strip()
         
@@ -648,29 +889,21 @@ class AssetAggregator:
             meins=anla.get('MEINS', '').strip(),
         )
         
-        # Menge (Decimal) - parse string truc tiep
         menge_raw = anla.get('MENGE', '0')
         try:
-            row.menge = sc._parse_decimal(menge_raw)
+            row.menge = parse_decimal(menge_raw)
         except Exception:
             row.menge = Decimal('0')
         
-        # Vendor name
         if row.lifnr:
-            adrnr = self.lfa1_adrnr.get(row.lifnr, '')
-            if adrnr:
-                row.name1 = self.adrc_name1.get(adrnr, '')
+            row.name1 = self.lifnr_name.get(row.lifnr, '')
         if not row.name1:
-            # Fallback: use ANLA.LIEFE (free text supplier name)
             row.name1 = anla.get('LIEFE', '').strip()
         
-        # ANLV - insurance type
         anlv = self.anlv_by_key.get((anln1, anln2))
         if anlv:
             row.vsart = anlv.get('VSART', '').strip()
         
-        # ANLZ - time-dependent allocation (override KOSTL/STORT/RAUMN/ORD41/ORD43 
-        # neu ANLA khong co - V010 system fields nay nam o ANLZ)
         anlz = self.anlz_by_key.get((anln1, anln2))
         if anlz:
             if not row.kostl:
@@ -684,11 +917,9 @@ class AssetAggregator:
             if not row.ord43:
                 row.ord43 = anlz.get('ORD43', '').strip()
         
-        # T087T - evaluation group text
         if row.ord43:
             row.ordtx = self.t087t_by_ord.get(row.ord43, '')
         
-        # ANLB - depreciation terms (cho SRV + PCV)
         anlb_srv = self.anlb_by_key.get((anln1, anln2, self.params.afab_srv))
         anlb_pcv = self.anlb_by_key.get((anln1, anln2, self.params.afab_pcv))
         if anlb_srv:
@@ -700,171 +931,95 @@ class AssetAggregator:
             row.pcv_ndper = anlb_pcv.get('NDPER', '').strip()
             row.pcv_afasl = anlb_pcv.get('AFASL', '').strip()
         
-        # ANLC - asset values (SRV + PCV)
-        # 
-        # IMPORTANT field mapping (verified from SAP ABAP ZRFV0007 output):
-        #   ANLC.KANSW = Cumulative acquisition value (TOTAL value from start of life)
-        #              → Use for "Acquisition value" column
-        #   ANLC.ANSWL = Year-to-date acquisitions only (= 0 for old assets)
-        #              → DO NOT use for acquisition display
-        #   ANLC.KNAFA = Cumulative dep AT FISCAL YEAR START (not real-time)
-        #              → Need to ADD current year dep to get TRUE total
-        #   ANLC.NAFAG = Current year depreciation field (may be empty or partial)
-        #              → Should use SUM of ANLP.NAFAZ for periods 1..current
-        #
-        # FINAL FORMULAS (matching SAP):
-        #   Acquisition value (display)  = KANSW
-        #   Current year YTD dep         = SUM(ANLP.NAFAZ for periods 1..N) per area
-        #   Total Accumulated dep        = KNAFA + Current_YTD_dep   ← KEY FIX
-        #   Book value at FY end         = KANSW + KNAFA + Current_YTD_dep
-        #                                = KANSW - Total_Accum_dep (since dep is negative)
         anlc_srv = self.anlc_by_key.get((anln1, anln2, self.params.afab_srv))
         anlc_pcv = self.anlc_by_key.get((anln1, anln2, self.params.afab_pcv))
         
-        # Current month dep (just current period) - tu ANLP de hien thi rieng
         period_padded = str(int(self.params.month)).zfill(3)
         anlp_srv_curr = self.anlp_by_key.get((anln1, anln2, self.params.afab_srv, period_padded))
         anlp_pcv_curr = self.anlp_by_key.get((anln1, anln2, self.params.afab_pcv, period_padded))
         
-        # Period int de tinh YTD
         period_int = int(self.params.month)
         
         if anlc_srv:
             srv_waers = self.t093b_currency.get(self.params.afab_srv)
             
-            # Acquisition value = KANSW + ANSWL
-            # - KANSW = cumulative acquisitions from PRIOR years (old assets)
-            # - ANSWL = year-to-date acquisitions in CURRENT FY (new assets)
-            # → Sum gives TOTAL acquisition value, ensures new assets aren't skipped
             kansw_srv = self._dec(anlc_srv.get('KANSW', '0'), srv_waers)
             answl_srv = self._dec(anlc_srv.get('ANSWL', '0'), srv_waers)
-            row.z_val = kansw_srv + answl_srv
+            row.z_val = self._compute_zval(
+                anln1, anln2, self.params.afab_srv,
+                kansw_srv, answl_srv, srv_waers,
+            )
             
-            # KNAFA = Cumulative dep AT FY start (from ANLC) - tu start of life
             knafa_fy_start = self._dec(anlc_srv.get('KNAFA', '0'), srv_waers)
             
-            # YTD dep cho fiscal year hien tai
-            # 
-            # IMPORTANT: Trong V010 system, ANLC.NAFAG khong phai YTD ma la
-            # MONTHLY value (1 thang). De ra YTD can su dung 1 trong 2 method:
-            #   1. Sum ANLP.NAFAZ for periods 1..N (best - chinh xac, tinh ca cac
-            #      thay doi monthly nhu post-mid-year)
-            #   2. Fallback: ANLC.NAFAG × period_int (assume straight-line, 
-            #      monthly value constant)
+            # YTD depreciation = ABAP CALC_REC-SRV_DEP = ANLCV-AFA_GJE
+            #   = khau hao cua NAM HIEN TAI tinh den period yeu cau.
+            # ANLCV la view khong RFC-readable nen ta tai tao AFA_GJE = tong
+            # ANLP.NAFAZ tu period 1 den period N.
             #
-            # Logic: try ANLP sum first, but if it has FEWER records than expected
-            # (NAFAG > 0 but ANLP sum < NAFAG × period), use NAFAG × period as fallback.
-            srv_nafag_monthly = self._dec(anlc_srv.get('NAFAG', '0'), srv_waers)
+            # Da kiem chung tren du lieu V010: tai moi period, SAP dep_srv
+            # == tong ANLP.NAFAZ period 1..N (4992/4992 asset khop).
+            #
+            # KHONG dung ANLC.NAFAG: NAFAG la "ordinary depreciation POSTED
+            # to-date" (luy ke cac thang da chay depreciation run tinh den luc
+            # chay report) -> gay double-count khi report chay sau period yeu
+            # cau. Voi asset DA HET KHAU HAO (khong con ANLP nam nay), NAFAG
+            # van giu gia tri posted lich su != 0 -> neu dung lam fallback se
+            # ra dep != 0 trong khi SAP dep = 0. Do do KHONG fallback NAFAG:
+            # khong co ANLP nam nay nghia la khong khau hau nam nay -> dep = 0.
             srv_anlp_sum = self._sum_anlp_for_year(anln1, anln2, self.params.afab_srv)
+            srv_ytd_dep = srv_anlp_sum
             
-            # Determine YTD - logic depends on period_int:
-            #
-            # PERIOD 01 (April): YTD = 1 month → use ANLC.NAFAG directly
-            #   ANLC.NAFAG is SAP's stored monthly value (already rounded by SAP).
-            #   No multiplication = no compound rounding error.
-            #
-            # PERIOD > 1: YTD = N × monthly → use precise calc
-            #   monthly = acq / total_months × period_int, rounded once at end
-            #   Avoids compound rounding from NAFAG × N where NAFAG was already rounded.
-            srv_nafag_x_period = srv_nafag_monthly * Decimal(period_int)
+            # KHONG cap dep theo remaining_book: ABAP lay thang ANLCV-AFA_GJE
+            # (= tong ANLP.NAFAZ). Asset thanh ly co write-back lam dep DUONG
+            # (hoan khau hao) - cap se pha gia tri nay. Tin tuong sum ANLP.
             
-            if period_int == 1 and srv_nafag_monthly != 0:
-                # PERIOD 01: use ANLC.NAFAG directly (SAP's stored monthly value)
-                # This matches SAP exactly for period 1 reports (April).
-                srv_ytd_dep = srv_nafag_monthly
-            else:
-                # PERIOD > 1: use precise calc to avoid compound rounding
-                srv_ytd_precise = self._compute_ytd_precise(
-                    row.z_val, row.srv_ndjar, row.srv_ndper, period_int
-                )
-                
-                if srv_ytd_precise is not None and srv_nafag_monthly != 0:
-                    diff = abs(srv_ytd_precise - srv_nafag_x_period)
-                    if diff < Decimal('5'):
-                        srv_ytd_dep = srv_ytd_precise
-                    elif abs(srv_anlp_sum) >= abs(srv_nafag_x_period) - Decimal('1'):
-                        srv_ytd_dep = srv_anlp_sum
-                    else:
-                        srv_ytd_dep = srv_nafag_x_period
-                elif abs(srv_anlp_sum) >= abs(srv_nafag_x_period) - Decimal('1'):
-                    srv_ytd_dep = srv_anlp_sum
-                else:
-                    srv_ytd_dep = srv_nafag_x_period
-            
-            # CAP at remaining book value:
-            # YTD dep cannot exceed (acquisition - prior_accumulated_dep)
-            # Because asset is fully depreciated when book value reaches 0.
-            # 
-            # remaining_book = acq + KNAFA (KNAFA is negative)
-            # If |YTD_dep| > remaining_book, cap at remaining_book.
-            # 
-            # Example: asset cap 2024/06, life 24mo, by FY26 period 3:
-            #   acq = 1416.56, KNAFA = -1298.51, remaining = 118.05
-            #   Formula YTD = 3 × 59.02 = 177.06 → would over-depreciate
-            #   Capped YTD = 118.05 (matches SAP exactly)
-            remaining_book = row.z_val + knafa_fy_start  # KNAFA is negative
-            if remaining_book > 0 and abs(srv_ytd_dep) > remaining_book:
-                # Cap at remaining book value (preserve sign)
-                srv_ytd_dep = -remaining_book if srv_ytd_dep < 0 else remaining_book
-            
-            # Current year YTD dep (displayed as srv_dep)
             row.srv_dep = srv_ytd_dep
-            
-            # TOTAL accumulated dep = KNAFA (FY start) + current_YTD_dep
             row.srv_afa = knafa_fy_start + srv_ytd_dep
-            
-            # Book value END = KANSW + TOTAL_accum_dep  (dep is negative)
             row.srv_net = row.z_val + row.srv_afa
-            
-            # Book value BEGIN of fiscal year = KANSW + KNAFA_fy_start
             row.srv_bchwrt = row.z_val + knafa_fy_start
+            
+            # Asset thanh ly HET trong/truoc period: z_val (ANSW_GJE) ve 0.
+            # Theo ABAP, retirement xoa CA acquisition lan accumulated dep nen
+            # BCHWRT_GJE=0 va AFA_LFDP=0 -> net=0, afa=0. KNAFA (dep dau ky) khong
+            # tu ve 0 trong ANLC, nen ta ep ve 0 khi gross da bi retire het.
+            # Da kiem chung tren SAP: khong ton tai asset z_val=0 ma afa!=0.
+            if row.z_val == 0:
+                row.srv_dep = Decimal('0')
+                row.srv_afa = Decimal('0')
+                row.srv_net = Decimal('0')
+                row.srv_bchwrt = Decimal('0')
         
         if anlc_pcv:
             pcv_waers = self.t093b_currency.get(self.params.afab_pcv)
             
-            # PCV acquisition value = KANSW + ANSWL (same logic as SRV)
             kansw_pcv = self._dec(anlc_pcv.get('KANSW', '0'), pcv_waers)
             answl_pcv = self._dec(anlc_pcv.get('ANSWL', '0'), pcv_waers)
-            kansw_total_pcv = kansw_pcv + answl_pcv
+            kansw_total_pcv = self._compute_zval(
+                anln1, anln2, self.params.afab_pcv,
+                kansw_pcv, answl_pcv, pcv_waers,
+            )
             knafa_fy_start_pcv = self._dec(anlc_pcv.get('KNAFA', '0'), pcv_waers)
             
-            # Same logic cho PCV
-            pcv_nafag_monthly = self._dec(anlc_pcv.get('NAFAG', '0'), pcv_waers)
+            # YTD depreciation cho PCV - cung logic nhu SRV (xem giai thich tren).
+            # Luon dung tong ANLP period 1..N, khong fallback NAFAG.
             pcv_anlp_sum = self._sum_anlp_for_year(anln1, anln2, self.params.afab_pcv)
-            pcv_nafag_x_period = pcv_nafag_monthly * Decimal(period_int)
+            pcv_ytd_dep = pcv_anlp_sum
             
-            if period_int == 1 and pcv_nafag_monthly != 0:
-                # PERIOD 01: use ANLC.NAFAG directly
-                pcv_ytd_dep = pcv_nafag_monthly
-            else:
-                pcv_ytd_precise = self._compute_ytd_precise(
-                    kansw_total_pcv, row.pcv_ndjar, row.pcv_ndper, period_int
-                )
-                if pcv_ytd_precise is not None and pcv_nafag_monthly != 0:
-                    diff = abs(pcv_ytd_precise - pcv_nafag_x_period)
-                    if diff < Decimal('5'):
-                        pcv_ytd_dep = pcv_ytd_precise
-                    elif abs(pcv_anlp_sum) >= abs(pcv_nafag_x_period) - Decimal('1'):
-                        pcv_ytd_dep = pcv_anlp_sum
-                    else:
-                        pcv_ytd_dep = pcv_nafag_x_period
-                elif abs(pcv_anlp_sum) >= abs(pcv_nafag_x_period) - Decimal('1'):
-                    pcv_ytd_dep = pcv_anlp_sum
-                else:
-                    pcv_ytd_dep = pcv_nafag_x_period
-            
-            # CAP at remaining book value (same rule as SRV)
-            # YTD PCV dep cannot exceed remaining_book_PCV at FY start
-            remaining_book_pcv = kansw_total_pcv + knafa_fy_start_pcv  # KNAFA is negative
-            if remaining_book_pcv > 0 and abs(pcv_ytd_dep) > remaining_book_pcv:
-                pcv_ytd_dep = -remaining_book_pcv if pcv_ytd_dep < 0 else remaining_book_pcv
+            # KHONG cap (xem giai thich khoi SRV).
             
             row.pcv_dep = pcv_ytd_dep
             row.pcv_afa = knafa_fy_start_pcv + pcv_ytd_dep
             row.pcv_net = kansw_total_pcv + row.pcv_afa
             row.pcv_bchwrt = kansw_total_pcv + knafa_fy_start_pcv
+            
+            # Asset thanh ly het (z_val PCV ve 0) -> afa/net/bchwrt = 0 (xem SRV).
+            if kansw_total_pcv == 0:
+                row.pcv_dep = Decimal('0')
+                row.pcv_afa = Decimal('0')
+                row.pcv_net = Decimal('0')
+                row.pcv_bchwrt = Decimal('0')
         
-        # Monthly dep current period (NAFAZ for period N only)
         if anlp_srv_curr:
             row.srv_mon_dep = self._dec(
                 anlp_srv_curr.get('NAFAZ', '0'),
@@ -876,29 +1031,6 @@ class AssetAggregator:
                 self.t093b_currency.get(self.params.afab_pcv),
             )
         
-        # ANLBZW - PCV depreciation base value (col 23 of SAP report)
-        #
-        # ABAP CODE OFFICIAL formula (from ZRFV0007):
-        #   IF NOT ANLBZW_REC-BZWPRZ IS INITIAL.
-        #     CALC_REC-PCV_BZWPRZ = ( CALC_REC-Z_VAL * ANLBZW_REC-BZWPRZ ) / 100.
-        #   ENDIF.
-        #
-        # CRITICAL: RFC_READ_TABLE TRUNCATES integer part of BZWPRZ.
-        # Verified via SE16N:
-        #   - SE16N: BZWPRZ = "32.1958525345622" (real value, 16 chars)
-        #   - RFC:   "0.1958525345622" (15 chars, "32" integer part LOST)
-        # 
-        # WORKAROUND: BZWPRZ RECONSTRUCTION
-        # RFC value preserves DECIMAL part exactly. For ~393 matching assets,
-        # the integer part of BZWPRZ equals floor(pcv_months × 100 / 36).
-        # We reconstruct: real_BZWPRZ = expected_integer + RFC_decimal_part
-        # Then apply ABAP formula precisely.
-        #
-        # This fixes the SMALL diffs ($0.01-$0.10 per asset) that accumulated
-        # from using approximate formula pcv_months/36 directly.
-        #
-        # NOTE: ~101 assets have actual integer ≠ floor(pcv×100/36) and CANNOT
-        # be fully reproduced without the real BZWPRZ value (RFC blocks it).
         anlbzw = self.anlbzw_by_key.get((anln1, anln2))
         if row.pcv_afasl == 'XS00' and anlbzw and row.pcv_ndjar:
             from decimal import ROUND_HALF_DOWN
@@ -911,18 +1043,13 @@ class AssetAggregator:
                     if not isinstance(rfc_bzwprz, Decimal):
                         rfc_bzwprz = self._dec(rfc_bzwprz, '')
                     
-                    # If RFC value >= 1, it's NOT truncated (use as-is)
-                    # If RFC value < 1, integer part was truncated (reconstruct)
                     if rfc_bzwprz >= 1:
                         real_bzwprz = rfc_bzwprz
                     else:
-                        # Reconstruct: integer = floor(pcv_months × 100 / 36)
                         expected_integer = (pcv_total_months * 100) // 36
-                        # Extract pure decimal part from RFC value (in case of negative or > 0)
                         decimal_part = rfc_bzwprz - int(rfc_bzwprz)
                         real_bzwprz = Decimal(expected_integer) + decimal_part
                     
-                    # OFFICIAL ABAP formula: dep_base = (Z_VAL × BZWPRZ) / 100
                     raw_val = row.z_val * real_bzwprz / Decimal('100')
                     row.pcv_bzwprz = raw_val.quantize(Decimal('0.01'), rounding=ROUND_HALF_DOWN)
             except (ValueError, TypeError):
@@ -931,107 +1058,134 @@ class AssetAggregator:
         return row
     
     def _sum_anlp_for_year(self, anln1: str, anln2: str, afaber: str) -> Decimal:
-        """
-        Sum all NAFAZ from ANLP for periods 1..N for 1 area.
+        """Khau hao nam hien tai den period N (= ABAP ANLCV-AFA_GJE).
         
-        Returns Decimal sum (negative if dep posted).
+        ABAP tinh PLANNED depreciation den period N, KE CA period chua chay
+        depreciation run. Vi du chay report FY2026 period 3 vao thang 6/2026 khi run
+        thang 6 CHUA chay: ANLP chi co period 1,2 nhung SAP bao cao 3 thang (planned).
+        
+        Logic:
+          - Period DA chay run: dung NAFAZ thuc te (chinh xac, da post).
+          - Period CHUA run: bu planned_monthly = NAFAP / so_thang_con_lai.
+            NAFAP la planned ordinary dep cho SO THANG CON LAI cua useful life trong nam
+            (KHONG phai luon 12 thang - asset sap het khau hao co the chi con vai thang).
+            so_thang_con_lai = round(NAFAP / NAFAZ_thang_dau).
+          - Asset THANH LY (co write-back ANEA): sum(NAFAZ) + write-back.
+        
+        VD asset 1005000903 (con 4 thang): NAFAP=-561.09, NAFAZ/thang=-140.27.
+          so_thang=round(561.09/140.27)=4. planned_monthly=-561.09/4=-140.27.
+          P3: sum(P1,P2)=-280.55 + planned P3(-140.27) = -420.82 (khop SAP).
         """
-        total = Decimal('0')
+        from decimal import ROUND_HALF_DOWN, ROUND_HALF_UP
         period_int = int(self.params.month)
         waers = self.t093b_currency.get(afaber)
+        akey = (anln1, anln2, afaber)
+        
+        # NAFAZ thuc te + thu thap period co ANLP + NAFAZ thang dau
+        actual = Decimal('0')
+        present_periods = set()
+        first_nafaz = None
         for p in range(1, period_int + 1):
-            period_padded = str(p).zfill(3)
-            anlp = self.anlp_by_key.get((anln1, anln2, afaber, period_padded))
+            anlp = self.anlp_by_key.get((anln1, anln2, afaber, str(p).zfill(3)))
             if anlp:
-                total += self._dec(anlp.get('NAFAZ', '0'), waers)
-        return total
-    
-    def _compute_ytd_precise(
-        self,
-        acquisition_value: Decimal,
-        ndjar: str,
-        ndper: str,
-        period_int: int,
-    ) -> Decimal | None:
-        """
-        Compute YTD depreciation precisely from acquisition value and useful life.
+                v = self._dec(anlp.get('NAFAZ', '0'), waers)
+                actual += v
+                present_periods.add(p)
+                if first_nafaz is None:
+                    first_nafaz = v
         
-        SAP's internal calculation:
-            monthly_precise = acquisition / (years × 12 + months)
-            YTD = monthly_precise × period_int
-            Round once at end using ROUND_HALF_DOWN (SAP's behavior)
+        wb = self.anea_writeback.get(akey)
+        if wb:
+            # Asset thanh ly: khau hao thuc te + write-back (hoan dep).
+            return actual + self._apply_waers(wb, waers)
         
-        Avoids compound rounding error from using ANLC.NAFAG (stored at 2 decimals).
+        start = self.anlp_start.get(akey)
+        if start is None:
+            return actual  # khong co ANLP -> 0 (het khau hao / chua active)
         
-        ROUND_HALF_DOWN is used because SAP uses "round half toward zero" for periodic
-        depreciation calculations (verified empirically against SAP report output).
+        # Period KY VONG [start..N]. Period chua run = trong khoang nay nhung khong co ANLP.
+        missing = [p for p in range(start, period_int + 1) if p not in present_periods]
+        if not missing:
+            return actual  # da chay run du -> NAFAZ thuc te (giu chinh xac P1/P12)
         
-        Returns:
-            - Negative Decimal (depreciation is negative) rounded to 2 decimals
-            - None if useful life not available or zero
-        """
-        from decimal import ROUND_HALF_UP
-        
-        if not ndjar or acquisition_value == 0:
-            return None
-        
-        try:
-            years = int(ndjar)
-        except (ValueError, TypeError):
-            return None
-        
-        try:
-            # NDPER might be '0', '00', or string padded
-            months_extra = int(ndper) if ndper and ndper.strip() else 0
-        except (ValueError, TypeError):
-            months_extra = 0
-        
-        total_months = years * 12 + months_extra
-        if total_months <= 0:
-            return None
-        
-        # SAP behavior: round monthly FIRST, then multiply by period_int
-        # This matches SAP's actual depreciation posting per period
-        # Each month: dep_posted = round(acq / total_months)
-        # YTD = N × monthly_rounded
-        # 
-        # Different from "compute then round" which gives 1-cent differences
-        # for values where monthly has .5 in 3rd decimal.
-        monthly_precise = acquisition_value / Decimal(total_months)
-        monthly_rounded = monthly_precise.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-        ytd_rounded = monthly_rounded * Decimal(period_int)
-        # Negate (depreciation reduces value)
-        return -ytd_rounded
+        # Co period chua run -> tinh PLANNED tong tu start den N (round 1 lan).
+        # months_left = so thang con lai cua useful life trong nam = round(NAFAP/NAFAZ_thang).
+        # planned = NAFAP * (so thang tu start den N) / months_left.
+        nafap = self.anlp_nafap.get(akey)
+        if nafap is None or not first_nafaz or first_nafaz == 0:
+            # Khong suy duoc -> dung NAFAZ thang dau lam planned monthly.
+            pm = first_nafaz if first_nafaz else Decimal('0')
+            return actual + pm * len(missing)
+        nafap_w = self._apply_waers(nafap, waers)
+        months_left = int((nafap_w / first_nafaz).to_integral_value(rounding=ROUND_HALF_DOWN))
+        if months_left <= 0:
+            return actual + first_nafaz * len(missing)
+        # PLANNED cho period chua run: theo phan bo cumulative cua SAP.
+        # dep tu (last_run+1) den N = cum_planned(N) - cum_planned(last_run),
+        # voi cum_planned(p) = round(NAFAP * min(p,months_left) / months_left).
+        # min(p,months_left): asset het useful life giua nam khong khau hao qua months_left.
+        last_run = max(present_periods) if present_periods else (start - 1)
+        def cum_planned(p: int) -> Decimal:
+            pp = min(p, months_left)
+            return (nafap_w * pp / months_left).quantize(
+                Decimal('0.01'), rounding=ROUND_HALF_UP)
+        planned_part = cum_planned(period_int) - cum_planned(last_run)
+        return actual + planned_part
     
     def _dec(self, raw, waers: str | None) -> Decimal:
-        """
-        Convert raw value to Decimal with VND/JPY × 100 handling.
-        
-        Amounts tu sap_client da duoc parse Decimal sang (vd anlc, anlp, anlbzw).
-        Ham nay chi can handle x100 cho zero-decimal currencies.
-        """
-        # Da la Decimal
         if isinstance(raw, Decimal):
             val = raw
         else:
-            # Fallback: parse string (vd field chua duoc sap_client parse)
             try:
-                val = sc._parse_decimal(str(raw))
+                val = parse_decimal(str(raw))
             except Exception:
                 return Decimal('0')
         
-        # VND/JPY × 100 (SAP RFC tu dong chia 100 cho zero-decimal currencies)
         if waers and waers in ZERO_DECIMAL_CURRENCIES:
             val = val * 100
         
         return val
     
-    # ---------------------------------------------------------------
-    # Summary
-    # ---------------------------------------------------------------
+    def _apply_waers(self, val: Decimal, waers: str | None) -> Decimal:
+        """Nhan x100 cho VND/JPY (gia tri da la Decimal, chi can scale tien te).
+        
+        Dung cho gia tri da parse Decimal (vd ANEP adjustment) ma can ap cung quy
+        tac zero-decimal currency nhu _dec, nhung khong parse lai tu raw.
+        """
+        if waers and waers in ZERO_DECIMAL_CURRENCIES:
+            return val * 100
+        return val
+    
+    def _compute_zval(
+        self, anln1: str, anln2: str, afabe: str,
+        kansw: Decimal, answl: Decimal, waers: str | None,
+    ) -> Decimal:
+        """Tinh z_val (= ABAP ANLCV-ANSW_GJE) cho 1 asset/area tai period bao cao.
+        
+        ANLC luu KANSW (cumulative gross) + ANSWL (transactions CA NAM). z_val phai
+        phan anh acquisition value tinh DEN period yeu cau, khong gom transaction
+        xay ra sau period.
+        
+        Cong thuc (khop ABAP/ANLCV qua FI_AA_VALUES_CALCULATE):
+        
+            z_val = KANSW + ANSWL - sum(ANEP.ANBTR nam nay co BZDAT > period_end)
+        
+        ANEP adjustment (self.anep_future_adj) chua tong transaction cua nam bao cao
+        co BZDAT > period_end (xay ra SAU period dang xem). Tru chung di de chi giu
+        transaction den period N. Dung cho MOI tinh huong:
+          - acquisition/retirement BZDAT <= period_end: adj=0, z_val = KANSW+ANSWL.
+          - retirement BZDAT > period_end (vd retire period 2, xem period 1):
+            adj = ANSWL retirement -> z_val = KANSW+ANSWL-adj = KANSW (giu gross).
+          - acquisition BZDAT > period_end (mua period sau, xem period truoc):
+            adj = acquisition -> z_val = KANSW+ANSWL-adj (loai acquisition chua toi).
+        
+        Asset khong co transaction tuong lai -> adj=0 -> z_val = KANSW + ANSWL.
+        """
+        adj = self.anep_future_adj.get((anln1, anln2, afabe), Decimal('0'))
+        adj = self._apply_waers(adj, waers)
+        return kansw + answl - adj
     
     def _build_summary(self):
-        """Calculate totals."""
         for row in self.rows:
             self.summary.z_val += row.z_val
             self.summary.srv_dep += row.srv_dep
@@ -1046,46 +1200,31 @@ class AssetAggregator:
     # ---------------------------------------------------------------
     
     def _build_report_data(self) -> AssetReportData:
-        """Build final data cho template."""
-        # Get company name
         try:
-            comp_info = sc.get_company_info(self.sap, self.params.bukrs)
-            company_name = comp_info.get('butxt', '')
+            comp_info = CompanyInfoService.get(self.sap, self.params.bukrs)
+            # CompanyInfoService.get tra ve CompanyInfo dataclass voi .name attr
+            company_name = comp_info.name if comp_info else ''
         except Exception:
             company_name = ''
         
-        # Period label - JAPANESE FISCAL CALENDAR (Panasonic Vietnam)
-        # 
-        # Japanese fiscal year: April-March
-        # → Fiscal year 2026 = April 2026 → March 2027
-        # 
-        # Mapping fiscal period → calendar (month, year_offset):
-        #   Period 01 = April     of GJAHR     (offset 0)
-        #   Period 02 = May       of GJAHR
-        #   ...
-        #   Period 09 = December  of GJAHR     (offset 0)
-        #   Period 10 = January   of GJAHR+1   (offset +1) ← nam sau!
-        #   Period 11 = February  of GJAHR+1
-        #   Period 12 = March     of GJAHR+1
         try:
             period_int = int(self.params.month)
             gjahr_int = int(self.params.gjahr)
             
-            # Index 0 unused, 1=April...12=March
             fiscal_month_map = [
                 None,
-                ('April',     0),   # period 1
-                ('May',       0),   # period 2
-                ('June',      0),   # period 3
-                ('July',      0),   # period 4
-                ('August',    0),   # period 5
-                ('September', 0),   # period 6
-                ('October',   0),   # period 7
-                ('November',  0),   # period 8
-                ('December',  0),   # period 9
-                ('January',   1),   # period 10 → nam sau
-                ('February',  1),   # period 11 → nam sau
-                ('March',     1),   # period 12 → nam sau
+                ('April',     0),
+                ('May',       0),
+                ('June',      0),
+                ('July',      0),
+                ('August',    0),
+                ('September', 0),
+                ('October',   0),
+                ('November',  0),
+                ('December',  0),
+                ('January',   1),
+                ('February',  1),
+                ('March',     1),
             ]
             
             if 1 <= period_int <= 12:
@@ -1112,17 +1251,15 @@ class AssetAggregator:
 
 
 # =============================================================================
-# REPORT - extends BaseReport (giong pattern ZFV0001-0005)
+# REPORT - extends BaseReport
 # =============================================================================
 
 class ZFV0007Report(BaseReport):
-    """Fixed Asset Depreciation List Report."""
     
     name = 'Fixed Asset Depreciation List'
     program_id = 'ZFV007'
     
     def validate(self) -> None:
-        """Validate params."""
         if not self.params.bukrs:
             raise ValidationError('bukrs', 'Company Code không được để trống')
         
@@ -1143,23 +1280,18 @@ class ZFV0007Report(BaseReport):
             raise ValidationError('afab_pcv', 'PCV depreciation area không được để trống')
     
     def fetch_data(self) -> dict:
-        """Fetch data tu SAP."""
         with SAPClient() as sap:
-            # Get company info
             company = CompanyInfoService.get(sap, self.params.bukrs)
             
-            # Load + aggregate
             aggregator = AssetAggregator(self.params, sap)
             report_data = aggregator.execute()
             
-            # Override company name + currency tu company info neu chua co
             if not report_data.company_name:
                 report_data.company_name = company.name
             
             return {'report_data': report_data}
     
     def process_data(self, raw_data: dict) -> AssetReportData:
-        """Process raw data → AssetReportData."""
         from django.utils import timezone
         
         data: AssetReportData = raw_data['report_data']
@@ -1171,29 +1303,18 @@ class ZFV0007Report(BaseReport):
 
 
 # =============================================================================
-# EXCEL RENDERER
+# EXCEL RENDERER (unchanged - không có SAP calls)
 # =============================================================================
 
 class AssetExcelRenderer(ExcelRendererBase):
-    """
-    Excel export cho ZFV0007 (36 cols giong SAP download format).
-    
-    Format match exactly SAP's ZRFV0007 Excel export:
-    - Same column order, same column names (English)
-    - Cap.date format: YYYY/MM
-    - Useful life format: YYY/MM (e.g. 025/00 = 25 years 0 months)
-    - Negative amounts with leading minus sign
-    """
     
     def write_workbook(self, workbook, context: ReportContext) -> None:
         from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
         
         data: AssetReportData = context.data
         
-        # Use first sheet (created by base class) - rename it
         ws = workbook.create_sheet(title='Fixed Asset Depreciation')
         
-        # Styles
         header_font = Font(bold=True, color='1F3864', size=10)
         header_fill = PatternFill('solid', fgColor='DBE5F1')
         thin_border = Border(
@@ -1203,65 +1324,42 @@ class AssetExcelRenderer(ExcelRendererBase):
             bottom=Side(style='thin', color='A0A0A0'),
         )
         
-        # 36 columns matching SAP export
         headers = [
-            'Company Code',                                  # 1
-            'Asset Number',                                  # 2
-            'Asset Subnumber',                               # 3
-            'Asset class',                                   # 4
-            'Asset description',                             # 5
-            'Asset description 2',                           # 6
-            'Capitalization date',                           # 7
-            'Vendor Code',                                   # 8
-            'Supplier name',                                 # 9
-            'Quantity',                                      # 10
-            'Location',                                      # 11
-            'Room',                                          # 12
-            'Evaluation group 3',                            # 13
-            'Evaluation group 3 description',                # 14
-            'Cost Center',                                   # 15
-            'Evaluation group 1',                            # 16
-            'Insurance type',                                # 17
-            'Asset shutdown',                                # 18
-            'Asset acquired used',                           # 19
-            'Useful life for SRV',                           # 20
-            'Useful life for PCV',                           # 21
-            'Acquisition value',                             # 22
-            'Depreciation Base value for PCV',               # 23
-            'Book value at fiscal year start for SRV',       # 24
-            'Book value at fiscal year start for PCV',       # 25
-            'Current accumulated depreciation for SRV',      # 26
-            'Current accumulated depreciation for PCV',      # 27
-            'Accumulated depreciation for SRV',              # 28
-            'Accumulated depreciation for PCV',              # 29
-            'Depreciation amount(month) for SRV',            # 30
-            'Depreciation amount(month) for PCV',            # 31
-            'Book value at fiscal year end for SRV',         # 32
-            'Book value at fiscal year end for PCV',         # 33
-            'fiscal Year of capitalization date',            # 34
-            'Depreciation key for SRV',                      # 35
-            'Depreciation key for PCV',                      # 36
+            'Company Code', 'Asset Number', 'Asset Subnumber', 'Asset class',
+            'Asset description', 'Asset description 2', 'Capitalization date',
+            'Vendor Code', 'Supplier name', 'Quantity', 'Location', 'Room',
+            'Evaluation group 3', 'Evaluation group 3 description', 'Cost Center',
+            'Evaluation group 1', 'Insurance type', 'Asset shutdown',
+            'Asset acquired used', 'Useful life for SRV', 'Useful life for PCV',
+            'Acquisition value', 'Depreciation Base value for PCV',
+            'Book value at fiscal year start for SRV',
+            'Book value at fiscal year start for PCV',
+            'Current accumulated depreciation for SRV',
+            'Current accumulated depreciation for PCV',
+            'Accumulated depreciation for SRV',
+            'Accumulated depreciation for PCV',
+            'Depreciation amount(month) for SRV',
+            'Depreciation amount(month) for PCV',
+            'Book value at fiscal year end for SRV',
+            'Book value at fiscal year end for PCV',
+            'fiscal Year of capitalization date',
+            'Depreciation key for SRV', 'Depreciation key for PCV',
         ]
         
-        # Write headers (row 1)
         for col, label in enumerate(headers, 1):
             c = ws.cell(row=1, column=col, value=label)
             c.font = header_font
             c.fill = header_fill
             c.alignment = Alignment(horizontal='center', wrap_text=True, vertical='center')
             c.border = thin_border
-        ws.row_dimensions[1].height = 45  # Tall header row for wrap
+        ws.row_dimensions[1].height = 45
         
-        # Compute fiscal year of capitalization date
-        # In Japanese fiscal: April-March → assets cap in Jan-March belong to PRIOR FY
         def fiscal_year_of_cap(aktiv: str) -> str:
-            """aktiv format YYYYMMDD → fiscal year string"""
             if not aktiv or len(aktiv) < 6:
                 return ''
             try:
                 year = int(aktiv[0:4])
                 month = int(aktiv[4:6])
-                # Japanese fiscal year starts April
                 if month >= 4:
                     fy = year
                 else:
@@ -1270,81 +1368,49 @@ class AssetExcelRenderer(ExcelRendererBase):
             except (ValueError, TypeError):
                 return ''
         
-        # Format cap date as YYYY/MM (matching SAP)
         def format_cap_date(aktiv: str) -> str:
             if not aktiv or len(aktiv) < 6:
                 return ''
             return f"{aktiv[0:4]}/{aktiv[4:6]}"
         
-        # Format useful life as YYY/MM (zero-padded to 3 digits / 2 digits)
         def format_life(ndjar: str, ndper: str) -> str:
             if not ndjar:
                 return ''
             try:
                 years = int(ndjar)
-                # NDPER is months 0-11
                 months = int(ndper) if ndper and ndper.strip() else 0
                 return f"{years:03d}/{months:02d}"
             except (ValueError, TypeError):
                 return ndjar
         
-        # Data rows (start at row 2)
         for r_idx, row in enumerate(data.rows, start=2):
-            # Col 17 Insurance type: ANLV.VSART (from ANLV table)
-            # Trong V010 system ANLV bi block (FIELD_NOT_VALID), nhung
-            # SAP report luon hien thi '01' cho moi asset → default '01'
             insurance_type = row.vsart if row.vsart else '01'
-            
-            # Col 19 Asset acquired used: SAP report luon hien thi RONG cho V010 system.
-            # Field ANLA.XAFABCH (read from RFC) co value 'X' nhung khong dung de hien thi o cot nay.
-            # Cot nay dung field khac (ANLA.XAFABE = Indicator: New/used acquisition)
-            # nhung khong access duoc qua RFC trong V010.
-            # Empirically: SAP shows empty → de empty.
             asset_acquired_used = ''
             
             values = [
-                row.bukrs or data.bukrs,                     # 1 Company Code
-                row.anln1,                                   # 2 Asset Number
-                row.anln2,                                   # 3 Asset Subnumber
-                row.anlkl,                                   # 4 Asset class
-                row.txt50,                                   # 5 Asset description
-                row.txa50,                                   # 6 Asset description 2
-                format_cap_date(row.aktiv),                  # 7 Capitalization date
-                row.lifnr,                                   # 8 Vendor Code
-                row.name1,                                   # 9 Supplier name
-                float(row.menge),                            # 10 Quantity
-                row.stort,                                   # 11 Location
-                row.raumn,                                   # 12 Room
-                row.ord43,                                   # 13 Evaluation group 3
-                row.ordtx,                                   # 14 Evaluation group 3 description
-                row.kostl,                                   # 15 Cost Center
-                row.ord41,                                   # 16 Evaluation group 1
-                insurance_type,                              # 17 Insurance type (default '01')
-                row.xstil,                                   # 18 Asset shutdown
-                asset_acquired_used,                         # 19 Asset acquired used (empty)
-                format_life(row.srv_ndjar, row.srv_ndper),   # 20 Useful life for SRV
-                format_life(row.pcv_ndjar, row.pcv_ndper),   # 21 Useful life for PCV
-                float(row.z_val),                            # 22 Acquisition value
-                float(row.pcv_bzwprz),                       # 23 Dep Base value for PCV
-                float(row.srv_bchwrt),                       # 24 Book val FY start SRV
-                float(row.pcv_bchwrt),                       # 25 Book val FY start PCV
-                float(row.srv_dep),                          # 26 Curr accm dep SRV (YTD)
-                float(row.pcv_dep),                          # 27 Curr accm dep PCV (YTD)
-                float(row.srv_afa),                          # 28 Accm dep SRV (TOTAL)
-                float(row.pcv_afa),                          # 29 Accm dep PCV (TOTAL)
-                float(row.srv_mon_dep),                      # 30 Dep amount month SRV
-                float(row.pcv_mon_dep),                      # 31 Dep amount month PCV
-                float(row.srv_net),                          # 32 Book val FY end SRV
-                float(row.pcv_net),                          # 33 Book val FY end PCV
-                fiscal_year_of_cap(row.aktiv),               # 34 Fiscal year of cap
-                row.srv_afasl,                               # 35 Dep key SRV
-                row.pcv_afasl,                               # 36 Dep key PCV
+                row.bukrs or data.bukrs,
+                row.anln1, row.anln2, row.anlkl,
+                row.txt50, row.txa50,
+                format_cap_date(row.aktiv),
+                row.lifnr, row.name1, float(row.menge),
+                row.stort, row.raumn, row.ord43, row.ordtx,
+                row.kostl, row.ord41,
+                insurance_type, row.xstil, asset_acquired_used,
+                format_life(row.srv_ndjar, row.srv_ndper),
+                format_life(row.pcv_ndjar, row.pcv_ndper),
+                float(row.z_val), float(row.pcv_bzwprz),
+                float(row.srv_bchwrt), float(row.pcv_bchwrt),
+                float(row.srv_dep), float(row.pcv_dep),
+                float(row.srv_afa), float(row.pcv_afa),
+                float(row.srv_mon_dep), float(row.pcv_mon_dep),
+                float(row.srv_net), float(row.pcv_net),
+                fiscal_year_of_cap(row.aktiv),
+                row.srv_afasl, row.pcv_afasl,
             ]
             
             for c_idx, val in enumerate(values, 1):
                 c = ws.cell(row=r_idx, column=c_idx, value=val)
                 c.border = thin_border
-                # Numeric columns: 10 (Quantity), 22-33 (amounts)
                 if c_idx == 10 or (22 <= c_idx <= 33):
                     c.alignment = Alignment(horizontal='right')
                     if c_idx == 10:
@@ -1352,14 +1418,11 @@ class AssetExcelRenderer(ExcelRendererBase):
                     else:
                         c.number_format = '#,##0.00;-#,##0.00'
         
-        # Total row
         if data.rows:
             total_row = 2 + len(data.rows)
             ws.cell(row=total_row, column=1, value='TOTAL').font = Font(bold=True)
             ws.merge_cells(start_row=total_row, start_column=1, end_row=total_row, end_column=21)
             
-            # Totals for numeric columns 22-33
-            # Compute totals for FY start, monthly dep (not in summary, sum from rows)
             srv_bchwrt_total = sum(r.srv_bchwrt for r in data.rows)
             pcv_bchwrt_total = sum(r.pcv_bchwrt for r in data.rows)
             srv_mon_total = sum(r.srv_mon_dep for r in data.rows)
@@ -1388,52 +1451,16 @@ class AssetExcelRenderer(ExcelRendererBase):
                 c.number_format = '#,##0.00;-#,##0.00'
                 c.border = thin_border
         
-        # Column widths (match SAP layout)
         widths = [
-            10,  # 1 Company Code
-            14,  # 2 Asset Number
-            8,   # 3 Asset Subnumber
-            10,  # 4 Asset class
-            32,  # 5 Asset description
-            10,  # 6 Asset description 2
-            12,  # 7 Capitalization date
-            10,  # 8 Vendor Code
-            28,  # 9 Supplier name
-            8,   # 10 Quantity
-            10,  # 11 Location
-            8,   # 12 Room
-            10,  # 13 EvGr 3
-            22,  # 14 EvGr 3 description
-            10,  # 15 Cost Center
-            10,  # 16 EvGr 1
-            8,   # 17 Insurance type
-            8,   # 18 Asset shutdown
-            8,   # 19 Used/new
-            10,  # 20 Useful life SRV
-            10,  # 21 Useful life PCV
-            15,  # 22 Acq value
-            15,  # 23 PCV dep base
-            17,  # 24 Book val FY start SRV
-            17,  # 25 Book val FY start PCV
-            17,  # 26 Curr accm dep SRV
-            17,  # 27 Curr accm dep PCV
-            17,  # 28 Accm dep SRV
-            17,  # 29 Accm dep PCV
-            16,  # 30 Monthly dep SRV
-            16,  # 31 Monthly dep PCV
-            17,  # 32 Book val FY end SRV
-            17,  # 33 Book val FY end PCV
-            10,  # 34 FY of cap
-            8,   # 35 Dep key SRV
-            8,   # 36 Dep key PCV
+            10, 14, 8, 10, 32, 10, 12, 10, 28, 8, 10, 8, 10, 22, 10, 10,
+            8, 8, 8, 10, 10, 15, 15, 17, 17, 17, 17, 17, 17, 16, 16,
+            17, 17, 10, 8, 8,
         ]
         for i, w in enumerate(widths, 1):
-            # Excel column letter: A-Z (1-26), AA-AZ (27-52), etc.
             if i <= 26:
                 col_letter = chr(64 + i)
             else:
                 col_letter = chr(64 + (i - 1) // 26) + chr(65 + (i - 1) % 26)
             ws.column_dimensions[col_letter].width = w
         
-        # Freeze top row
         ws.freeze_panes = 'A2'
