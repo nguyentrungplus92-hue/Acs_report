@@ -46,4 +46,11 @@ def dashboard_view(request):
         'username': username,
         'user_perm': user_perm,
         'reports_with_perm': reports_with_perm,
+        'api_codes': _api_codes(),
     })
+
+
+def _api_codes():
+    """Cac report co API xuat PDF (hien nut 'API' tren dashboard)."""
+    from reports.api.views import REPORTS
+    return set(REPORTS)

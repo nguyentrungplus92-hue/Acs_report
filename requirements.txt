@@ -3,6 +3,9 @@ psycopg2-binary>=2.9
 openpyxl>=3.1
 python-dateutil>=2.8
 
+# Web server chay production (NSSM service)
+waitress>=3.0
+
 # SAP RFC connection
 # Note: pyrfc yeu cau SAP NetWeaver RFC SDK cai rieng
 # Xem huong dan: https://github.com/SAP/PyRFC

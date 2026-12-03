@@ -4,6 +4,7 @@ from .models import (
     ReportConfig,
     UserGroup, GroupReportPermission,
     UserPermission, ReportPermission,
+    ApiClient, ApiCallLog,
 )
 
 
@@ -144,3 +145,34 @@ class ReportConfigAdmin(admin.ModelAdmin):
 # FS Version giờ đọc trực tiếp từ SAP, không cần quản lý qua Admin.
 # ===================================================================
 
+
+
+# ===================================================================
+# API Client
+# ===================================================================
+
+@admin.register(ApiClient)
+class ApiClientAdmin(admin.ModelAdmin):
+    list_display = ['name', 'is_active', 'masked_key', 'allowed_ips', 'allowed_output_dirs', 'created_at']
+    list_filter = ['is_active']
+    search_fields = ['name']
+
+    def masked_key(self, obj):
+        k = obj.api_key or ''
+        return f"{k[:4]}…{k[-4:]}" if len(k) > 8 else '***'
+    masked_key.short_description = 'API key'
+
+
+@admin.register(ApiCallLog)
+class ApiCallLogAdmin(admin.ModelAdmin):
+    list_display = ['created_at', 'report_code', 'client', 'status', 'http_status', 'documents', 'duration', 'file_path']
+    list_filter = ['status', 'report_code', 'client']
+    search_fields = ['file_path', 'message']
+    date_hierarchy = 'created_at'
+    readonly_fields = [f.name for f in ApiCallLog._meta.fields]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False

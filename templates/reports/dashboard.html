@@ -39,6 +39,9 @@
             </td>
             <td>
               <a href="{% url item.report.view_name %}" class="btn">Mở</a>
+              {% if item.report.code in api_codes %}
+                <a href="{% url 'reports:api_doc' item.report.code|lower %}" class="btn btn-secondary" title="Hướng dẫn gọi API xuất PDF">🔌 API</a>
+              {% endif %}
             </td>
           </tr>
         {% endfor %}

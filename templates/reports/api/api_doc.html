@@ -1,0 +1,286 @@
+{% extends "reports/base.html" %}
+{% block title %}API - {{ code }} {{ report.name }} - ACS Reports{% endblock %}
+
+{% block extra_head %}
+<style>
+  :root {
+    --primary: #004b87; --primary-dark: #003a6b;
+    --border: #e2e8f0; --muted: #64748b; --text-sec: #475569;
+    --success: #16a34a; --warning: #d97706; --error: #dc2626;
+    --mono: Consolas, 'Cascadia Mono', 'Courier New', monospace;
+  }
+  .nav { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin:16px 0 14px; }
+  .nav-left { display:flex; gap:14px; align-items:flex-start; }
+  .nav h1 { margin:0; font-size:22px; color:#0f172a; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .nav-sub { color:var(--muted); font-size:13px; margin-top:4px; }
+  .nav-right { display:flex; gap:8px; flex-wrap:wrap; }
+  .tcode { font-family:var(--mono); font-size:11px; font-weight:700; color:var(--primary); background:#e0ecf7;
+           border:1px solid #b9d3ea; padding:2px 8px; border-radius:4px; }
+  .btn-outline { background:#fff; color:#1e293b; border:1px solid #cbd5e1; box-shadow:0 1px 2px rgba(0,0,0,.05); }
+  .btn-outline:hover { background:#f1f5f9; }
+  .btn-sm { padding:6px 12px; font-size:13px; }
+  .switcher { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-bottom:12px; font-size:13px; color:var(--muted); }
+  .switcher a { font-family:var(--mono); font-size:12px; padding:3px 10px; border-radius:12px; border:1px solid #cbd5e1;
+                color:#334155; text-decoration:none; background:#fff; }
+  .switcher a:hover { border-color:var(--primary); color:var(--primary); }
+
+  .field-row { display:grid; grid-template-columns:130px 1fr; gap:12px; padding:10px 0; border-bottom:1px dashed var(--border); }
+  .field-row:last-of-type { border-bottom:none; }
+  .field-label { font-weight:600; color:var(--muted); text-transform:uppercase; font-size:11px; letter-spacing:.5px; padding-top:4px; }
+  .api-ep { display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-family:var(--mono); font-size:13px; margin:4px 0; word-break:break-all; }
+  .api-ep .muted { font-family:inherit; }
+  .api-method { font-weight:700; font-size:11px; padding:2px 8px; border-radius:4px; color:#fff; flex:none; }
+  .api-method.post { background:var(--success); } .api-method.get { background:#2563eb; }
+  .muted { color:var(--muted); font-size:12px; }
+
+  .api-tabs { display:flex; gap:6px; margin:16px 0 10px; flex-wrap:wrap; }
+  .api-tabs .btn.active { background:var(--primary); color:#fff; border-color:var(--primary); }
+  .api-code { position:relative; }
+  .api-code pre { margin:0; padding:14px 16px; background:#0f172a; color:#e2e8f0; border-radius:8px;
+                  font-family:var(--mono); font-size:12.5px; line-height:1.55; white-space:pre; overflow:auto; max-height:440px; }
+  .api-code .copy-btn { position:absolute; top:8px; right:8px; }
+  .api-code .sub { font-size:12px; font-weight:600; color:var(--muted); margin:12px 0 6px; }
+  .api-notes { margin:14px 0 0; padding-left:18px; font-size:13px; color:var(--text-sec); }
+  .api-notes li { margin:4px 0; }
+
+  h2.sec { font-size:16px; font-weight:700; margin:26px 0 12px; color:#0f172a; }
+  .card.flush { padding:0; overflow:hidden; }
+  .tbl-wrap { overflow-x:auto; }
+  .tbl { font-size:13px; }
+  .tbl th { font-size:11px; text-transform:uppercase; letter-spacing:.5px; color:var(--muted); white-space:nowrap; }
+  .tbl td.mono, .mono { font-family:var(--mono); font-size:12px; }
+  .tbl tr:hover td { background:#f8fafc; }
+  .req { color:var(--error); font-weight:700; }
+
+  .badge { display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:600; padding:2px 10px; border-radius:12px; white-space:nowrap; }
+  .badge .dot { width:7px; height:7px; border-radius:50%; }
+  .badge-success { background:#f0fdf4; color:var(--success); border:1px solid #bbf7d0; } .badge-success .dot { background:var(--success); }
+  .badge-skipped { background:#fffbeb; color:var(--warning); border:1px solid #fde68a; } .badge-skipped .dot { background:var(--warning); }
+  .badge-error   { background:#fef2f2; color:var(--error);   border:1px solid #fecaca; } .badge-error .dot   { background:var(--error); }
+  .btn-link { background:none; border:none; color:var(--primary); cursor:pointer; font-size:12px; padding:0; text-decoration:underline; }
+
+  .overlay { display:none; position:fixed; inset:0; background:rgba(15,23,42,.45); z-index:50; align-items:center; justify-content:center; padding:16px; }
+  .overlay.active { display:flex; }
+  .modal { background:#fff; border-radius:10px; width:100%; max-width:680px; max-height:90vh; display:flex; flex-direction:column; box-shadow:0 20px 40px rgba(0,0,0,.25); }
+  .modal-header { padding:16px 20px; border-bottom:1px solid var(--border); }
+  .modal-header h3 { margin:0; font-size:16px; }
+  .modal-body { padding:16px 20px; overflow:auto; }
+  .modal-footer { padding:12px 20px; border-top:1px solid var(--border); text-align:right; }
+  .kv { display:grid; grid-template-columns:120px 1fr; gap:8px 0; font-size:13px; margin-bottom:14px; }
+  .kv .lbl { font-weight:600; color:var(--muted); text-transform:uppercase; font-size:11px; letter-spacing:.5px; padding-top:2px; }
+  .summary { font-size:14px; font-weight:600; padding:12px 16px; border-radius:6px; margin-bottom:14px; background:#f8fafc; border-left:4px solid var(--success); word-break:break-word; }
+  .modal pre { white-space:pre-wrap; word-break:break-word; background:#f1f5f9; padding:12px; border-radius:6px; font-family:var(--mono); font-size:12px; margin:0; max-height:260px; overflow:auto; }
+
+  @media (max-width: 640px) {
+    .field-row, .kv { grid-template-columns:1fr; gap:4px; }
+    .card { padding:16px; }
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="nav">
+  <div class="nav-left">
+    <a href="{% url 'reports:dashboard' %}" class="btn btn-outline btn-sm">← Quay lại</a>
+    <div>
+      <h1>🔌 API - {{ report.name }} <span class="tcode">{{ code }}</span></h1>
+      <div class="nav-sub">Cách xuất PDF báo cáo này từ chương trình khác qua API và lịch sử các lần gọi API</div>
+    </div>
+  </div>
+  <div class="nav-right">
+    <a href="{% url 'reports:api_client_script' %}" class="btn btn-outline btn-sm">⬇️ Tải script Python</a>
+    <a href="{% url report.view_name %}" class="btn btn-outline btn-sm">📄 Mở báo cáo</a>
+  </div>
+</div>
+
+<div class="switcher">API báo cáo khác:
+  {% for c in other_reports %}<a href="{% url 'reports:api_doc' c|lower %}">{{ c }}</a>{% endfor %}
+</div>
+
+<div class="card">
+  <div class="field-row">
+    <div class="field-label">Endpoint</div>
+    <div>
+      <div class="api-ep"><span class="api-method post">POST</span>{{ base }}/api/v1/reports/{{ code_lower }}/pdf/ <span class="muted">— chạy báo cáo, server ghi PDF vào output_dir, trả về đường dẫn file</span></div>
+      <div class="api-ep"><span class="api-method get">GET</span>{{ base }}/api/v1/reports/ <span class="muted">— danh sách báo cáo hỗ trợ + tham số + giá trị mặc định</span></div>
+    </div>
+  </div>
+  <div class="field-row">
+    <div class="field-label">Header</div>
+    <div>
+      <div class="api-ep">X-API-Key: &lt;API key do admin cấp — Admin → API Clients&gt;</div>
+      <div class="api-ep">Content-Type: application/json; charset=utf-8</div>
+    </div>
+  </div>
+  <div class="field-row">
+    <div class="field-label">Body</div>
+    <div class="api-ep" style="display:block; line-height:1.9;">
+      <div><b>output_dir</b> <span class="req">*</span> <span class="muted">— thư mục trên server, vd C:\ACS_PDF\{{ code }}</span></div>
+      <div><b>params</b> <span class="muted">— tham số báo cáo (bảng bên dưới)</span></div>
+      <div><b>filename</b> <span class="muted">— tùy chọn, mặc định giống tên file tải từ web</span></div>
+      <div><b>overwrite</b> <span class="muted">— tùy chọn, mặc định true; false = báo lỗi 409 nếu file đã có</span></div>
+      {% if code == 'ZFV004' %}<div><b>skip_empty</b> <span class="muted">— tùy chọn, true = không có chứng từ thì không tạo file</span></div>{% endif %}
+    </div>
+  </div>
+
+  <div class="api-tabs" role="tablist">
+    <button type="button" class="btn btn-outline btn-sm active" data-tab="json" onclick="apiTab(this)">JSON mẫu</button>
+    <button type="button" class="btn btn-outline btn-sm" data-tab="py" onclick="apiTab(this)">Python (zfv004_client)</button>
+    {% if samples.cli %}<button type="button" class="btn btn-outline btn-sm" data-tab="cli" onclick="apiTab(this)">Dòng lệnh (script)</button>{% endif %}
+    <button type="button" class="btn btn-outline btn-sm" data-tab="ps" onclick="apiTab(this)">PowerShell</button>
+    <button type="button" class="btn btn-outline btn-sm" data-tab="resp" onclick="apiTab(this)">Kết quả trả về</button>
+  </div>
+  <div class="api-code" data-panel="json">
+    <button type="button" class="btn btn-outline btn-sm copy-btn" onclick="copyCode('code-json', this)">📋 Copy</button>
+    <pre id="code-json">{{ samples.json }}</pre>
+  </div>
+  <div class="api-code" data-panel="py" hidden>
+    <button type="button" class="btn btn-outline btn-sm copy-btn" onclick="copyCode('code-py', this)">📋 Copy</button>
+    <pre id="code-py">{{ samples.python }}</pre>
+  </div>
+  {% if samples.cli %}
+  <div class="api-code" data-panel="cli" hidden>
+    <button type="button" class="btn btn-outline btn-sm copy-btn" onclick="copyCode('code-cli', this)">📋 Copy</button>
+    <pre id="code-cli">{{ samples.cli }}</pre>
+  </div>
+  {% endif %}
+  <div class="api-code" data-panel="ps" hidden>
+    <button type="button" class="btn btn-outline btn-sm copy-btn" onclick="copyCode('code-ps', this)">📋 Copy</button>
+    <pre id="code-ps">{{ samples.powershell }}</pre>
+  </div>
+  <div class="api-code" data-panel="resp" hidden>
+    <div class="sub" style="margin-top:0;">✅ Thành công (HTTP 200)</div>
+    <pre>{{ samples.response }}</pre>
+    <div class="sub">❌ Lỗi (HTTP 4xx / 5xx)</div>
+    <pre>{{ samples.error }}</pre>
+  </div>
+
+  <ul class="api-notes">
+    {% for n in notes %}<li>{{ n }}</li>{% endfor %}
+  </ul>
+</div>
+
+<h2 class="sec">🧾 Tham số (params)</h2>
+<div class="card flush">
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead><tr><th>Tên</th><th>Kiểu</th><th>Bắt buộc</th><th>Mặc định</th><th>Ý nghĩa</th></tr></thead>
+      <tbody>
+        {% for p in param_rows %}
+        <tr>
+          <td class="mono"><b>{{ p.name }}</b></td>
+          <td class="mono">{{ p.type }}</td>
+          <td>{% if p.required %}<span class="req">Có</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+          <td class="mono">{{ p.default }}</td>
+          <td>{{ p.label }}{% if p.choices %} <span class="muted">({{ p.choices }})</span>{% endif %}{% if p.help %}<div class="muted">{{ p.help }}</div>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<h2 class="sec">🚦 Mã kết quả</h2>
+<div class="card flush">
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <tbody>
+        {% for c, d in error_codes %}<tr><td class="mono" style="width:70px;"><b>{{ c }}</b></td><td>{{ d }}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<h2 class="sec">📡 Lịch sử gọi API <span class="muted" style="font-weight:400;">({{ max_logs }} lần gần nhất)</span></h2>
+{% if logs %}
+<div class="card flush">
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <thead><tr><th>Thời gian</th><th>API client</th><th>Kết quả</th><th>Chứng từ</th><th>Thời gian chạy</th><th>File / Thông báo</th></tr></thead>
+      <tbody>
+        {% for it in logs %}{% with l=it.log %}
+        <tr>
+          <td class="mono" style="white-space:nowrap;">{{ it.time }}</td>
+          <td>{{ l.client.name|default:"-" }}</td>
+          <td><span class="badge badge-{{ l.status }}"><span class="dot"></span>{{ l.get_status_display }}</span></td>
+          <td class="mono" style="text-align:center;">{{ l.documents|default_if_none:"-" }}</td>
+          <td class="mono" style="text-align:center;">{% if l.duration is not None %}{{ l.duration }}s{% else %}-{% endif %}</td>
+          <td style="font-size:12px; color:var(--text-sec); max-width:360px; word-break:break-all;">
+            {% if l.file_path %}<span class="mono">{{ l.file_path }}</span>{% else %}{{ l.message|truncatechars:90|default:"-" }}{% endif %}
+            <button class="btn-link" onclick="showLog({{ l.id }})">Xem thêm</button>
+          </td>
+        </tr>
+        {% endwith %}{% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="overlay" id="logOverlay">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="logTitle">
+    <div class="modal-header"><h3 id="logTitle">📋 Chi tiết lần gọi API</h3></div>
+    <div class="modal-body">
+      <div class="kv">
+        <span class="lbl">Thời gian</span><span id="lgTime"></span>
+        <span class="lbl">Kết quả</span><span id="lgStatus"></span>
+        <span class="lbl">API client</span><span id="lgClient"></span>
+        <span class="lbl">IP</span><span id="lgIp" class="mono"></span>
+        <span class="lbl">File</span><span id="lgFile" class="mono" style="word-break:break-all;"></span>
+        <span class="lbl">Chứng từ</span><span id="lgDocs"></span>
+        <span class="lbl">Dung lượng</span><span id="lgSize"></span>
+        <span class="lbl">Thời gian chạy</span><span id="lgDur"></span>
+      </div>
+      <div class="summary" id="lgSummary"></div>
+      <div class="sub muted" style="font-weight:600; margin-bottom:6px;">Dữ liệu gửi lên</div>
+      <pre id="lgBody"></pre>
+    </div>
+    <div class="modal-footer"><button type="button" class="btn btn-outline" onclick="closeLog()">Đóng</button></div>
+  </div>
+</div>
+{{ logs_data|json_script:"logData" }}
+{% else %}
+<div class="card muted">Chưa có lần gọi API nào cho báo cáo này.</div>
+{% endif %}
+
+<script>
+function apiTab(btn) {
+  document.querySelectorAll('.api-tabs .btn').forEach(b => b.classList.toggle('active', b === btn));
+  document.querySelectorAll('.api-code[data-panel]').forEach(p => p.hidden = p.dataset.panel !== btn.dataset.tab);
+}
+function copyCode(id, btn) {
+  const text = document.getElementById(id).textContent;
+  const done = () => { const t = btn.textContent; btn.textContent = '✅ Đã copy'; setTimeout(() => btn.textContent = t, 1500); };
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done);
+  } else {
+    const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta);
+    ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done();
+  }
+}
+
+const logEl = document.getElementById('logData');
+const logData = logEl ? JSON.parse(logEl.textContent) : [];
+const ESC = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ESC[c]);
+const fmtSize = n => n == null ? '-' : n.toLocaleString('vi-VN') + ' bytes';
+
+function showLog(id) {
+  const l = logData.find(x => x.id === id);
+  if (!l) return;
+  const set = (elId, v) => document.getElementById(elId).textContent = (v == null || v === '') ? '-' : v;
+  set('lgTime', l.time); set('lgClient', l.client); set('lgIp', l.ip); set('lgFile', l.file);
+  set('lgDocs', l.documents); set('lgSize', fmtSize(l.size)); set('lgDur', l.duration == null ? null : l.duration + 's');
+  document.getElementById('lgStatus').innerHTML =
+    `<span class="badge badge-${esc(l.status)}"><span class="dot"></span>${esc(l.statusText)}</span> <span class="muted">HTTP ${esc(l.http)}</span>`;
+  const sum = document.getElementById('lgSummary');
+  sum.textContent = l.message || (l.status === 'success' ? 'Đã ghi file PDF thành công' : '-');
+  sum.style.borderLeftColor = l.status === 'error' ? 'var(--error)' : l.status === 'skipped' ? 'var(--warning)' : 'var(--success)';
+  set('lgBody', l.body);
+  document.getElementById('logOverlay').classList.add('active');
+}
+function closeLog() { const o = document.getElementById('logOverlay'); if (o) o.classList.remove('active'); }
+const ov = document.getElementById('logOverlay');
+if (ov) ov.addEventListener('click', e => { if (e.target === e.currentTarget) closeLog(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeLog(); });
+</script>
+{% endblock %}

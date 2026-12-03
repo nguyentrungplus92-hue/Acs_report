@@ -32,6 +32,9 @@ secrets.py
 *.log
 logs/
 
+# File tinh sinh ra boi collectstatic
+staticfiles/
+
 # Database
 *.db
 *.sqlite3

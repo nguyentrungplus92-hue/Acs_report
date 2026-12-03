@@ -314,3 +314,92 @@ class ReportPermission(models.Model):
 # (FAGL_011ZC + FAGL_011PC) trong reports/sap_client.py.
 # ===================================================================
 
+
+
+# ===================================================================
+# API Client - chuong trinh ben ngoai goi API tai PDF
+# (cung mau voi Auto_SAP: header X-API-Key, quan ly trong Admin)
+# ===================================================================
+
+def generate_api_key():
+    import secrets
+    return secrets.token_urlsafe(32)
+
+
+def _split_list(text):
+    return [x.strip() for x in (text or '').replace('\n', ',').split(',') if x.strip()]
+
+
+class ApiClient(models.Model):
+    """Chuong trinh ben ngoai duoc phep goi API xuat PDF."""
+
+    name = models.CharField("Tên chương trình", max_length=100, unique=True)
+    api_key = models.CharField(
+        "API key", max_length=100, unique=True, default=generate_api_key,
+        help_text="Gửi trong header X-API-Key. Tự sinh ngẫu nhiên, có thể đổi.",
+    )
+    allowed_ips = models.TextField(
+        "IP được phép", blank=True,
+        help_text="Mỗi dòng hoặc dấu phẩy 1 IP. Để trống = cho phép mọi IP.",
+    )
+    allowed_output_dirs = models.TextField(
+        "Thư mục được phép ghi", blank=True,
+        help_text=(
+            "Mỗi dòng 1 thư mục gốc trên server (vd D:\ACS_PDF). "
+            "output_dir gửi lên phải nằm trong 1 thư mục này. "
+            "Để trống = cho phép ghi vào bất kỳ thư mục nào."
+        ),
+    )
+    is_active = models.BooleanField("Kích hoạt", default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "API Client"
+        verbose_name_plural = "API Clients"
+
+    def __str__(self):
+        return self.name
+
+    def ip_allowed(self, ip):
+        ips = _split_list(self.allowed_ips)
+        return not ips or ip in ips
+
+    def get_allowed_output_dirs(self):
+        return [x.strip() for x in (self.allowed_output_dirs or '').splitlines() if x.strip()]
+
+
+class ApiCallLog(models.Model):
+    """1 lan goi API xuat PDF = 1 dong log (hien thi o trang API cua tung report)."""
+
+    STATUS_SUCCESS = 'success'
+    STATUS_SKIPPED = 'skipped'
+    STATUS_ERROR = 'error'
+    STATUS_CHOICES = [
+        (STATUS_SUCCESS, 'Thành công'),
+        (STATUS_SKIPPED, 'Bỏ qua (không có chứng từ)'),
+        (STATUS_ERROR, 'Lỗi'),
+    ]
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    client = models.ForeignKey(
+        ApiClient, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='calls', verbose_name='API client',
+    )
+    report_code = models.CharField("Report", max_length=20, db_index=True)
+    ip = models.CharField("IP", max_length=45, blank=True)
+    request_body = models.JSONField("Dữ liệu gửi lên", null=True, blank=True)
+    status = models.CharField("Kết quả", max_length=20, choices=STATUS_CHOICES)
+    http_status = models.IntegerField("HTTP status")
+    message = models.TextField("Thông báo", blank=True)
+    file_path = models.CharField("File", max_length=500, blank=True)
+    size = models.IntegerField("Dung lượng (bytes)", null=True, blank=True)
+    documents = models.IntegerField("Số chứng từ", null=True, blank=True)
+    duration = models.FloatField("Thời gian chạy (s)", null=True, blank=True)
+
+    class Meta:
+        verbose_name = "API Call Log"
+        verbose_name_plural = "API Call Logs"
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.report_code} {self.status} {self.created_at:%d/%m/%Y %H:%M}"

@@ -1,6 +1,7 @@
 """URLs cho reports app."""
 from django.urls import path
 from reports.views import dashboard, zfv0001, zfv0002, zfv0003, zfv0004, zfv0005, zfv0007, zfv0010, zfv0011, zfv0012, zfv0015
+from reports.api import pages as api_pages
 
 
 app_name = 'reports'
@@ -22,4 +23,8 @@ urlpatterns = [
     path('zfv011/', zfv0011.zfv0011_view, name='zfv011'),
     path('zfv012/', zfv0012.zfv0012_view, name='zfv012'),
     path('zfv015/', zfv0015.zfv0015_view, name='zfv015'),
+
+    # Trang huong dan API (giong trang API cua Auto_SAP)
+    path('api-docs/zfv004_client.py', api_pages.download_client_script, name='api_client_script'),
+    path('<str:code>/api/', api_pages.api_doc_view, name='api_doc'),
 ]
